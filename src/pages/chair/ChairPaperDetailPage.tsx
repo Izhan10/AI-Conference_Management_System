@@ -3,6 +3,7 @@ import { getReviewVersion } from '../../services/anonymizer';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { downloadSamplePdf } from '../../services/mockFiles';
+import { getOriginalPdf } from '../../services/reviewPdfStore';
 
 export const ChairPaperDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -31,8 +32,24 @@ export const ChairPaperDetailPage: React.FC = () => {
   const scores = paperReviews.map((r) => r.overallScore);
   const hasDisagreement = scores.length >= 2 && Math.max(...scores) - Math.min(...scores) >= 2;
 
+  const reviewVersion = getReviewVersion(paper);
+
   const handleDownloadPdf = () => {
-    const fileName = paper.files[paper.files.length - 1]?.name || `${paper.id}_manuscript.pdf`;
+    const currentFile = paper.files[paper.files.length - 1];
+    const fileName = currentFile?.name || `${paper.id}_manuscript.pdf`;
+    const storedOriginal = currentFile
+      ? getOriginalPdf(paper.id, currentFile.version || 1)
+      : undefined;
+    if (storedOriginal) {
+      const link = document.createElement('a');
+      link.href = storedOriginal.objectUrl;
+      link.download = fileName;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
     downloadSamplePdf(fileName, paper.title);
   };
 
@@ -118,8 +135,20 @@ export const ChairPaperDetailPage: React.FC = () => {
               Original manuscript (Chair only): <strong>{paper.files[paper.files.length - 1]?.name || 'not available'}</strong>
             </p>
             <p className="font-body-sm text-on-surface-variant">
-              Anonymized review copy (shown to reviewers): <strong>{getReviewVersion(paper).fileName}</strong>
+              Anonymized review copy (shown to reviewers): <strong>{reviewVersion.fileName}</strong>
+              {reviewVersion.size ? ` (${Math.max(1, Math.round(reviewVersion.size / 1024))} KB)` : ''}
             </p>
+            {reviewVersion.authorBlockFound === false && (
+              <div
+                role="alert"
+                className="rounded-lg bg-error-container/50 border border-error/30 p-3 flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-error text-[20px] shrink-0">warning</span>
+                <p className="font-body-sm font-semibold text-on-surface">
+                  {reviewVersion.warning || 'Author block not found, check manually'}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="rounded-lg bg-surface-container-lowest shadow-sm p-space-xl space-y-4">

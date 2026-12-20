@@ -107,6 +107,7 @@ export const AuthorSubmitPage: React.FC = () => {
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [manuscriptFile, setManuscriptFile] = useState<File | null>(null);
+  const [isGeneratingReview, setIsGeneratingReview] = useState(false);
   const [suppFiles, setSuppFiles] = useState<File[]>([]);
   const [scanStatus, setScanStatus] = useState<ScanStatus>('idle');
   const [scanError, setScanError] = useState('');
@@ -586,47 +587,60 @@ export const AuthorSubmitPage: React.FC = () => {
     }
   };
 
-  const handleFinalConfirm = () => {
+  const handleFinalConfirm = async () => {
     const errs = collectAllConfirmErrors();
     setValidationErrors(errs);
     if (errs.length > 0 || !manuscriptFile) {
       return;
     }
 
-    const allAuthors = [
-      {
-        name: currentUser?.name || 'Corresponding Author',
-        email: currentUser?.email || 'author@university.edu',
-        affiliation: currentUser?.affiliation || 'University',
-        country: currentUser?.country || 'United States',
-        isCorresponding: true,
-      },
-      ...coAuthors.map((ca) => ({
-        name: ca.name.trim(),
-        email: ca.email.trim(),
-        affiliation: ca.affiliation.trim(),
-        country: ca.country.trim(),
-        isCorresponding: false,
-      })),
-    ];
+    setIsGeneratingReview(true);
+    try {
+      const allAuthors = [
+        {
+          name: currentUser?.name || 'Corresponding Author',
+          email: currentUser?.email || 'author@university.edu',
+          affiliation: currentUser?.affiliation || 'University',
+          country: currentUser?.country || 'United States',
+          isCorresponding: true,
+        },
+        ...coAuthors.map((ca) => ({
+          name: ca.name.trim(),
+          email: ca.email.trim(),
+          affiliation: ca.affiliation.trim(),
+          country: ca.country.trim(),
+          isCorresponding: false,
+        })),
+      ];
 
-    const newId = submitPaper({
-      conferenceId: targetConference.id,
-      title: title.trim(),
-      abstract: abstract.trim(),
-      track,
-      type: paperType,
-      keywords: keywordsText
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean),
-      authors: allAuthors,
-      manuscriptFile: { name: manuscriptFile.name, size: manuscriptFile.size },
-      supplementaryFiles: suppFiles.map((sf) => ({ name: sf.name, size: sf.size })),
-      coiList,
-    });
+      const newId = await submitPaper({
+        conferenceId: targetConference.id,
+        title: title.trim(),
+        abstract: abstract.trim(),
+        track,
+        type: paperType,
+        keywords: keywordsText
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean),
+        authors: allAuthors,
+        manuscriptFile: { name: manuscriptFile.name, size: manuscriptFile.size },
+        sourceFile: manuscriptFile,
+        supplementaryFiles: suppFiles.map((sf) => ({ name: sf.name, size: sf.size })),
+        coiList,
+      });
+      if (!newId) return;
 
-    navigate(`/author/submit/success?id=${encodeURIComponent(newId)}`);
+      navigate(`/author/submit/success?id=${encodeURIComponent(newId)}`);
+    } catch (error) {
+      setValidationErrors([
+        error instanceof Error
+          ? `Could not generate the anonymized review copy: ${error.message}`
+          : 'Could not generate the anonymized review copy. Please try again.',
+      ]);
+    } finally {
+      setIsGeneratingReview(false);
+    }
   };
 
   return (
@@ -1299,8 +1313,13 @@ export const AuthorSubmitPage: React.FC = () => {
             >
               Back
             </button>
-            <button type="button" className="btn" onClick={handleFinalConfirm}>
-              Confirm submission
+            <button
+              type="button"
+              className="btn"
+              onClick={handleFinalConfirm}
+              disabled={isGeneratingReview}
+            >
+              {isGeneratingReview ? 'Generating anonymized review copy...' : 'Confirm submission'}
             </button>
           </div>
         </div>

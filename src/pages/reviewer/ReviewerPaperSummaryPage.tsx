@@ -4,6 +4,13 @@ import { useApp } from '../../store/AppContext';
 import { mockAI, AIPaperSummary, AI_DISCLAIMER } from '../../services/mockAI';
 import { downloadPdfReport } from '../../services/mockFiles';
 import { getReviewVersion, redactAuthorInfo } from '../../services/anonymizer';
+import { getReviewPdf } from '../../services/reviewPdfStore';
+
+const formatFileSize = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+};
 
 export const ReviewerPaperSummaryPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -13,6 +20,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
   const paper = papers.find((p) => p.id === id && p.conferenceId === activeConference.id);
   const [isProcessingAI, setIsProcessingAI] = useState(false);
   const [summaryVisible, setSummaryVisible] = useState(true);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [aiSummary, setAiSummary] = useState<AIPaperSummary>(() => ({
     problem: paper
       ? `The manuscript "${paper.title}" investigates core scalability and reliability challenges within ${paper.track}.`
@@ -50,8 +58,11 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
   // Double-blind: reviewers only ever see the auto-generated anonymized copy.
   const isDoubleBlind = reviewFormConfig.model === 'double-blind';
   const reviewCopy = getReviewVersion(paper);
+  const reviewPdf = isDoubleBlind ? getReviewPdf(reviewCopy.fileName) : undefined;
   const displayFileName = isDoubleBlind ? reviewCopy.fileName : mainFile.name;
   const displayAbstract = isDoubleBlind ? redactAuthorInfo(paper.abstract, paper.authors) : paper.abstract;
+  const displayVersion = isDoubleBlind ? reviewCopy.sourceVersion : mainFile.version;
+  const displaySize = isDoubleBlind ? reviewCopy.size ?? reviewPdf?.blob.size : mainFile.size;
 
   const handleRegenerateAI = async () => {
     setIsProcessingAI(true);
@@ -66,6 +77,26 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
   };
 
   const handleDownloadPdf = () => {
+    if (isDoubleBlind) {
+      if (!reviewPdf) {
+        addToast(
+          'Anonymized PDF Unavailable',
+          `${reviewCopy.fileName} is not available in this session. The original manuscript is never shown to reviewers.`,
+          'warning'
+        );
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = reviewPdf.objectUrl;
+      link.download = reviewCopy.fileName;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      addToast('Manuscript PDF Downloaded', `${reviewCopy.fileName} downloaded.`, 'info');
+      return;
+    }
+
     downloadPdfReport(
       displayFileName,
       `${paper.id}: ${paper.title}`,
@@ -157,7 +188,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
                 </h2>
               </div>
               <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-[#d1dcff] text-[#0045b7]">
-                Version {mainFile.version}
+                Version {displayVersion}
               </span>
             </div>
 
@@ -208,7 +239,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
               <div className="p-2.5 rounded-lg bg-[#f2f4f6] flex flex-col border border-[#E3E7EC]">
                 <span className="text-[11px] text-[#737685]">File Size</span>
                 <span className="text-[12px] font-bold text-[#17233D]">
-                  {(mainFile.size / 1024 / 1024).toFixed(1)} MB
+                  {formatFileSize(displaySize ?? mainFile.size)}
                 </span>
               </div>
               <div className="p-2.5 rounded-lg bg-[#f2f4f6] flex flex-col border border-[#E3E7EC]">
@@ -219,22 +250,43 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-center gap-3 pt-1">
+            {isDoubleBlind && !reviewPdf && (
+              <div className="flex items-start gap-2 bg-[#FEF3C7]/70 border border-[#f59e0b]/40 p-3 rounded-lg text-[12px] text-[#92400e]">
+                <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">info</span>
+                <span>
+                  The anonymized review PDF ({reviewCopy.fileName}) is not available in this session. The original
+                  manuscript is never shown to reviewers.
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                className="w-full sm:w-1/2 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#e6e8ea] text-[#191c1e] hover:bg-[#d1dcff]/60 transition-all text-[13px] font-medium shadow-sm cursor-pointer"
+                disabled={isDoubleBlind && !reviewPdf}
+                className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#e6e8ea] text-[#191c1e] hover:bg-[#d1dcff]/60 transition-all text-[13px] font-medium shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="material-symbols-outlined text-[18px] text-[#737685]">
                   download
                 </span>
                 <span>Download PDF</span>
               </button>
+              {isDoubleBlind && reviewPdf && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#e6e8ea] text-[#191c1e] hover:bg-[#d1dcff]/60 transition-all text-[13px] font-medium shadow-sm cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-[#737685]">visibility</span>
+                  <span>Preview PDF</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleRegenerateAI}
                 disabled={isProcessingAI}
-                className="w-full sm:w-1/2 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2F5FD0] text-white hover:bg-[#244DB0] transition-all text-[13px] font-semibold shadow-sm cursor-pointer"
+                className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2F5FD0] text-white hover:bg-[#244DB0] transition-all text-[13px] font-semibold shadow-sm cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-[18px]">
                   {isProcessingAI ? 'refresh' : 'auto_awesome'}
@@ -341,6 +393,43 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {previewOpen && reviewPdf && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Anonymized review PDF preview"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#E3E7EC]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-[#0045b7]">visibility</span>
+                <h2 className="font-serif text-[16px] font-bold text-[#17233D] truncate">
+                  Anonymized review copy &mdash; {reviewCopy.fileName}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                aria-label="Close preview"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#434653] hover:bg-[#e6e8ea] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+            <iframe
+              title={`Anonymized review PDF preview: ${reviewCopy.fileName}`}
+              src={reviewPdf.objectUrl}
+              className="flex-1 w-full bg-[#525659]"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

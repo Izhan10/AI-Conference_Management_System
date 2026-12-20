@@ -108,6 +108,12 @@ export interface ReviewVersion {
   generatedAt: string;
   /** What the anonymizer removed, e.g. "Author names (3)". */
   redactedItems: string[];
+  /** Size in bytes of the generated anonymized PDF (kept in the session store). */
+  size?: number;
+  /** Whether the title-page author block was located and painted over. */
+  authorBlockFound?: boolean;
+  /** Chair-facing warning when automatic anonymization could not locate the author block. */
+  warning?: string;
 }
 
 export interface CoAuthorInvitation {

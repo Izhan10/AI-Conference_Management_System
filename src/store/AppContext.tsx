@@ -44,7 +44,8 @@ import {
   SEED_MEMBERSHIPS,
   buildSeedMemberships,
 } from '../data/seed';
-import { buildReviewVersion } from '../services/anonymizer';
+import { buildAnonymizedReviewVersion, buildReviewVersion } from '../services/anonymizer';
+import { putOriginalPdf } from '../services/reviewPdfStore';
 
 export interface ToastMessage {
   id: string;
@@ -116,9 +117,11 @@ interface AppContextType {
   submitPaper: (
     data: Partial<Paper> & {
       manuscriptFile: { name: string; size: number };
+      /** The actual uploaded PDF used to build the anonymized review copy. */
+      sourceFile?: File;
       supplementaryFiles?: { name: string; size: number }[];
     }
-  ) => string;
+  ) => Promise<string>;
   withdrawPaper: (paperId: string) => void;
   getSubmissionUpdateWindow: (paperId: string) => { open: boolean; deadline: string; reason?: string };
   updateSubmission: (
@@ -130,9 +133,15 @@ interface AppContextType {
       track?: string;
       type?: string;
       manuscriptFile?: { name: string; size: number };
+      /** The actual uploaded PDF when the manuscript file is replaced. */
+      sourceFile?: File;
     }
-  ) => { success: boolean; error?: string };
-  revisePaper: (paperId: string, file: { name: string; size: number }, notes?: string) => void;
+  ) => Promise<{ success: boolean; error?: string }>;
+  revisePaper: (
+    paperId: string,
+    file: { name: string; size: number; sourceFile?: File },
+    notes?: string
+  ) => Promise<void>;
   uploadCameraReady: (paperId: string, file: { name: string; size: number }) => void;
 
   saveBids: (
@@ -1009,12 +1018,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Submit Paper
-  const submitPaper = (
+  const submitPaper = async (
     data: Partial<Paper> & {
       manuscriptFile: { name: string; size: number };
+      sourceFile?: File;
       supplementaryFiles?: { name: string; size: number }[];
     }
-  ): string => {
+  ): Promise<string> => {
     const maxNumericId = papers.reduce((max, p) => {
       const match = /^P-(\d+)$/i.exec(p.id);
       if (!match) return max;
@@ -1108,8 +1118,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ],
     };
 
-    // Double-blind: build the anonymized review copy automatically.
-    newPaper.reviewVersion = buildReviewVersion(newPaper, now);
+    // Double-blind: build the anonymized review copy automatically (real PDF).
+    if (data.sourceFile) {
+      putOriginalPdf(paperId, 1, data.sourceFile);
+      const { reviewVersion } = await buildAnonymizedReviewVersion({
+        paperId,
+        version: 1,
+        authors: resolvedAuthors,
+        file: data.sourceFile,
+        now,
+      });
+      newPaper.reviewVersion = reviewVersion;
+    } else {
+      newPaper.reviewVersion = buildReviewVersion(newPaper, now);
+    }
 
     setPapers((prev) => [newPaper, ...prev]);
 
@@ -1281,7 +1303,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { open: true, deadline };
   };
 
-  const updateSubmission = (
+  const updateSubmission = async (
     paperId: string,
     updates: {
       title?: string;
@@ -1290,8 +1312,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       track?: string;
       type?: string;
       manuscriptFile?: { name: string; size: number };
+      sourceFile?: File;
     }
-  ): { success: boolean; error?: string } => {
+  ): Promise<{ success: boolean; error?: string }> => {
     const target = papers.find((p) => p.id === paperId);
     if (!target) return { success: false, error: 'Paper not found.' };
 
@@ -1359,8 +1382,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       ],
     };
-    // Re-generate the anonymized review copy from the updated paper.
-    updated.reviewVersion = buildReviewVersion(updated, now);
+    // Re-generate the anonymized review copy when a new manuscript is uploaded.
+    if (updates.manuscriptFile) {
+      if (updates.sourceFile) {
+        putOriginalPdf(paperId, nextVersion, updates.sourceFile);
+        const { reviewVersion } = await buildAnonymizedReviewVersion({
+          paperId,
+          version: nextVersion,
+          authors: updated.authors,
+          file: updates.sourceFile,
+          now,
+        });
+        updated.reviewVersion = reviewVersion;
+      } else {
+        updated.reviewVersion = buildReviewVersion(updated, now);
+      }
+    } else if (!updated.reviewVersion) {
+      // Text-only updates keep the existing review copy untouched.
+      updated.reviewVersion = buildReviewVersion(updated, now);
+    }
 
     setPapers((prev) => prev.map((p) => (p.id === paperId ? updated : p)));
 
@@ -1405,9 +1445,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Revise Paper
-  const revisePaper = (paperId: string, file: { name: string; size: number }, notes?: string) => {
+  const revisePaper = async (
+    paperId: string,
+    file: { name: string; size: number; sourceFile?: File },
+    notes?: string
+  ) => {
     const now = new Date().toISOString();
     const targetPaper = papers.find((p) => p.id === paperId);
+    if (!targetPaper) return;
+
+    const existingMaxVersion = targetPaper.files.reduce((max, f) => Math.max(max, f.version || 1), 1);
+    const nextRevisionVersion = existingMaxVersion + 1;
+    let resolvedReviewVersion = buildReviewVersion(
+      {
+        id: targetPaper.id,
+        authors: targetPaper.authors,
+        files: [
+          ...targetPaper.files,
+          {
+            name: file.name,
+            size: file.size,
+            uploadedAt: now,
+            type: 'revision' as const,
+            version: nextRevisionVersion,
+          },
+        ],
+      },
+      now
+    );
+    if (file.sourceFile) {
+      putOriginalPdf(paperId, nextRevisionVersion, file.sourceFile);
+      const { reviewVersion } = await buildAnonymizedReviewVersion({
+        paperId,
+        version: nextRevisionVersion,
+        authors: targetPaper.authors,
+        file: file.sourceFile,
+        now,
+      });
+      resolvedReviewVersion = reviewVersion;
+    }
 
     setPapers((prev) =>
       prev.map((p) => {
@@ -1426,7 +1502,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           status: 'Under Review' as const,
           updatedAt: now,
           files: [...p.files, newFile],
-          reviewVersion: buildReviewVersion({ id: p.id, authors: p.authors, files: [...p.files, newFile] }, now),
+          reviewVersion:
+            nextVersion === nextRevisionVersion
+              ? resolvedReviewVersion
+              : buildReviewVersion({ id: p.id, authors: p.authors, files: [...p.files, newFile] }, now),
           versionHistory: [
             ...p.versionHistory,
             {

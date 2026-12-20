@@ -23,6 +23,7 @@ export const AuthorRevisePage: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
 
   if (!paper || paper.status !== 'Revision Required') {
     return (
@@ -59,7 +60,7 @@ export const AuthorRevisePage: React.FC = () => {
     );
   }
 
-  const handleUpload = () => {
+  const handleUpload = async () => {
     if (!selectedFile) {
       setError('Invalid file. Only PDF manuscripts are accepted. Upload a PDF.');
       return;
@@ -71,8 +72,23 @@ export const AuthorRevisePage: React.FC = () => {
     }
 
     setError(null);
-    revisePaper(paper.id, { name: selectedFile.name, size: selectedFile.size }, notes);
-    navigate(`/author/papers/${paper.id}`);
+    setIsUploading(true);
+    try {
+      await revisePaper(
+        paper.id,
+        { name: selectedFile.name, size: selectedFile.size, sourceFile: selectedFile },
+        notes
+      );
+      navigate(`/author/papers/${paper.id}`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Could not generate the anonymized review copy: ${err.message}`
+          : 'Could not submit the revised manuscript.'
+      );
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   return (
@@ -162,8 +178,8 @@ export const AuthorRevisePage: React.FC = () => {
         />
 
         <div className="pt-1 flex items-center gap-3">
-          <button type="button" className="btn" onClick={handleUpload}>
-            Upload revised version
+          <button type="button" className="btn" onClick={handleUpload} disabled={isUploading}>
+            {isUploading ? 'Generating anonymized review copy...' : 'Upload revised version'}
           </button>
           <button
             type="button"

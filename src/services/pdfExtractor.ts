@@ -1328,14 +1328,13 @@ const localPartScore = (email: string, authorName: string): number => {
   return 0;
 };
 
-const extractAuthorBlock = (
+const findAuthorBlockLines = (
   lines: TextLine[],
   title: TitleMatch | undefined,
   abstractIndex: number,
   introIndex: number,
-  bodyFont: number,
-  currentUser?: { name?: string; email?: string }
-): ParsedAuthor[] => {
+  bodyFont: number
+): TextLine[] => {
   const titleBottom = title ? title.bottomY : Infinity;
   const regionLines = lines
     .filter((line, index) => (!title || index > title.endIndex) && line.y < titleBottom - 0.5)
@@ -1374,6 +1373,18 @@ const extractAuthorBlock = (
     const endIndex = abstractIndex >= 0 ? abstractIndex : Math.min(lines.length, startIndex + 20);
     blockLines = lines.slice(startIndex, endIndex);
   }
+  return blockLines;
+};
+
+const extractAuthorBlock = (
+  lines: TextLine[],
+  title: TitleMatch | undefined,
+  abstractIndex: number,
+  introIndex: number,
+  bodyFont: number,
+  currentUser?: { name?: string; email?: string }
+): ParsedAuthor[] => {
+  const blockLines = findAuthorBlockLines(lines, title, abstractIndex, introIndex, bodyFont);
 
   const authors: ParsedAuthor[] = [];
   const affiliations: ParsedAffiliation[] = [];
@@ -1763,5 +1774,152 @@ export async function extractPaperMetadata(
     throw new ExtractionFailed(
       'This PDF could not be read. It may be corrupted or use an unsupported format. You can still enter the submission details manually.'
     );
+  }
+}
+
+export interface AuthorBlockLineRect {
+  /** Left edge in PDF user-space points (origin bottom-left). */
+  x: number;
+  /** Bottom edge in PDF user-space points. */
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AuthorBlockLocation {
+  found: boolean;
+  pageWidth: number;
+  pageHeight: number;
+  rects: AuthorBlockLineRect[];
+  lines: string[];
+  reason?: string;
+}
+
+/**
+ * Locates the title-page author block (names, affiliations, e-mails) using the
+ * same page-1 analysis as metadata extraction. Returns PDF user-space
+ * rectangles for every line in the block so the anonymizer can paint over
+ * them. Never throws: a missing text layer or unreadable page reports
+ * `found: false` so the caller can still produce a review copy.
+ */
+export async function locateAuthorBlock(
+  source: Blob | ArrayBuffer | Uint8Array
+): Promise<AuthorBlockLocation> {
+  const empty = (reason: string): AuthorBlockLocation => ({
+    found: false,
+    pageWidth: 0,
+    pageHeight: 0,
+    rects: [],
+    lines: [],
+    reason,
+  });
+
+  let bytes: Uint8Array;
+  try {
+    // Work on a copy: pdf.js transfers the buffer to its worker, which would
+    // detach a caller-owned ArrayBuffer or Uint8Array.
+    bytes =
+      source instanceof Uint8Array
+        ? new Uint8Array(source)
+        : new Uint8Array(
+            source instanceof ArrayBuffer ? source.slice(0) : await source.arrayBuffer()
+          );
+  } catch {
+    return empty('Could not read the uploaded PDF.');
+  }
+  if (bytes.byteLength === 0) return empty('The uploaded PDF is empty.');
+
+  let destroyDoc: (() => Promise<void>) | undefined;
+  try {
+    // Copy: pdf.js may transfer the buffer to its worker.
+    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
+    destroyDoc = () => loadingTask.destroy();
+    const doc = await loadingTask.promise;
+    const page = await doc.getPage(1);
+    const viewport = page.getViewport({ scale: 1 });
+    const base = { pageWidth: viewport.width, pageHeight: viewport.height };
+
+    let metadataTitle: string | undefined;
+    try {
+      const metadata = await doc.getMetadata();
+      const info = metadata?.info as Record<string, unknown> | undefined;
+      if (typeof info?.Title === 'string') metadataTitle = info.Title;
+    } catch {
+      // Metadata is optional.
+    }
+
+    const content = await page.getTextContent();
+    const glyphs: TextGlyph[] = [];
+    for (const item of content.items) {
+      if (!('str' in item)) continue;
+      const str = item.str;
+      if (!str || !str.trim()) continue;
+      const transform = item.transform;
+      const fontSize = Math.abs(item.height || transform[3] || transform[0] || 10) || 10;
+      glyphs.push({
+        str,
+        x: transform[4] || 0,
+        y: transform[5] || 0,
+        width: item.width || 0,
+        fontSize,
+      });
+    }
+    if (glyphs.length === 0) {
+      return { ...base, found: false, rects: [], lines: [], reason: 'No selectable text on page 1.' };
+    }
+
+    const lines = buildReadingOrder(glyphs, 0, viewport.width, viewport.height);
+    const bodyFont = estimateBodyFontFromLines(lines);
+    const titleMatch = findTitle(lines, metadataTitle);
+    const introIndex = findIntroductionIndex(lines);
+    const abstractIndex = findAbstractIndex(lines);
+    const blockLines = findAuthorBlockLines(lines, titleMatch, abstractIndex, introIndex, bodyFont).filter(
+      (line) => line.cleanText.trim().length > 0
+    );
+    const parsedAuthors = extractAuthorBlock(lines, titleMatch, abstractIndex, introIndex, bodyFont);
+    const hasIdentityText =
+      parsedAuthors.length > 0 ||
+      blockLines.some((line) => EMAIL_TEST.test(line.cleanText) || INSTITUTION_PATTERN.test(line.cleanText));
+
+    if (blockLines.length === 0 || !hasIdentityText) {
+      return {
+        ...base,
+        found: false,
+        rects: [],
+        lines: blockLines.map((line) => line.cleanText),
+        reason: 'Author names, affiliations or e-mails were not found on page 1.',
+      };
+    }
+
+    const rects: AuthorBlockLineRect[] = blockLines.map((line) => {
+      const padX = Math.max(2, line.fontSize * 0.4);
+      const x = Math.min(line.x, line.endX) - padX;
+      const right = Math.max(line.x, line.endX) + padX;
+      const bottom = line.y - Math.max(2, line.fontSize * 0.4);
+      const top = line.y + line.fontSize * 1.3;
+      return { x, y: bottom, width: Math.max(1, right - x), height: Math.max(1, top - bottom) };
+    });
+
+    return {
+      ...base,
+      found: true,
+      rects,
+      lines: blockLines.map((line) => line.cleanText),
+    };
+  } catch (error) {
+    const name = (error as { name?: string })?.name;
+    return empty(
+      name === 'PasswordException'
+        ? 'The uploaded PDF is password-protected.'
+        : 'The text layer of the uploaded PDF could not be read.'
+    );
+  } finally {
+    if (destroyDoc) {
+      try {
+        await destroyDoc();
+      } catch {
+        // Ignore cleanup failures.
+      }
+    }
   }
 }

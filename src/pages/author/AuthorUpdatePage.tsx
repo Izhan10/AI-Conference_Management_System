@@ -34,6 +34,7 @@ export const AuthorUpdatePage: React.FC = () => {
   const [paperType, setPaperType] = useState(paper?.type || '');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   const updateWindow = paper ? getSubmissionUpdateWindow(paper.id) : { open: false, deadline: '' };
 
@@ -77,7 +78,7 @@ export const AuthorUpdatePage: React.FC = () => {
     );
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!title.trim()) return setError('Title is required.');
     if (!abstract.trim()) return setError('Abstract is required.');
     if (selectedFile) {
@@ -85,24 +86,36 @@ export const AuthorUpdatePage: React.FC = () => {
       if (!check.valid) return setError(check.error || 'Invalid manuscript file.');
     }
     setError(null);
+    setIsSaving(true);
 
-    const result = updateSubmission(paper.id, {
-      title: title.trim(),
-      abstract: abstract.trim(),
-      keywords: keywordsText
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean),
-      track,
-      type: paperType,
-      manuscriptFile: selectedFile ? { name: selectedFile.name, size: selectedFile.size } : undefined,
-    });
+    try {
+      const result = await updateSubmission(paper.id, {
+        title: title.trim(),
+        abstract: abstract.trim(),
+        keywords: keywordsText
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean),
+        track,
+        type: paperType,
+        manuscriptFile: selectedFile ? { name: selectedFile.name, size: selectedFile.size } : undefined,
+        sourceFile: selectedFile ?? undefined,
+      });
 
-    if (!result.success) {
-      setError(result.error || 'Could not save changes.');
-      return;
+      if (!result.success) {
+        setError(result.error || 'Could not save changes.');
+        return;
+      }
+      navigate(`/author/papers/${paper.id}`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Could not generate the anonymized review copy: ${err.message}`
+          : 'Could not save changes.'
+      );
+    } finally {
+      setIsSaving(false);
     }
-    navigate(`/author/papers/${paper.id}`);
   };
 
   return (
@@ -191,8 +204,8 @@ export const AuthorUpdatePage: React.FC = () => {
         />
 
         <div className="pt-1 flex items-center gap-3">
-          <button type="button" className="btn" onClick={handleSave}>
-            Save changes
+          <button type="button" className="btn" onClick={handleSave} disabled={isSaving}>
+            {isSaving ? 'Generating anonymized review copy...' : 'Save changes'}
           </button>
           <button type="button" className="btn o" onClick={() => navigate(`/author/papers/${paper.id}`)}>
             Cancel
