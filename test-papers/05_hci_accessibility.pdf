@@ -1,0 +1,157 @@
+%PDF-1.4
+1 0 obj
+<< /Title (Co-Designing Accessible Voice Interfaces with Older Adults: A Longitudinal Usability Study) /Creator (AICMS Conference System) /Producer (AICMS PDF Generator) >>
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 3999 >>
+stream
+BT
+/F2 9 Tf 1 0 0 1 50 748.0 Tm (AICMS 2026  |  Research Submission) Tj
+/F2 20 Tf 1 0 0 1 50 725.2 Tm (Co-Designing Accessible Voice Interfaces with Older) Tj
+/F2 20 Tf 1 0 0 1 50 696.8 Tm (Adults: A Longitudinal Usability Study) Tj
+/F1 11 Tf 1 0 0 1 50 654.4 Tm (Hannah Brooks, Kenji Sato) Tj
+/F1 10 Tf 1 0 0 1 50 638.8 Tm (University College London; University of Tokyo) Tj
+/F1 10 Tf 1 0 0 1 50 624.6 Tm (h.brooks@ucl.ac.uk; k.sato@u-tokyo.ac.jp) Tj
+/F2 12 Tf 1 0 0 1 50 594.4 Tm (Abstract) Tj
+/F1 10 Tf 1 0 0 1 50 577.4 Tm (Voice assistants have the potential to support independent living for older adults, yet) Tj
+/F1 10 Tf 1 0 0 1 50 563.2 Tm (many conversational interfaces are difficult to learn and poorly suited to age-related) Tj
+/F1 10 Tf 1 0 0 1 50 549.0 Tm (changes in hearing, memory and speech. We report a twelve-month participatory design and) Tj
+/F1 10 Tf 1 0 0 1 50 534.8 Tm (usability study with 36 older adults, combining co-design workshops, diary studies and) Tj
+/F1 10 Tf 1 0 0 1 50 520.6 Tm (repeated interaction design probes. Our findings reveal that accessible voice interfaces) Tj
+/F1 10 Tf 1 0 0 1 50 506.4 Tm (require predictable turn-taking, confirmatory feedback and personalized repair) Tj
+/F1 10 Tf 1 0 0 1 50 492.2 Tm (strategies. We contribute a set of design guidelines and an evaluation toolkit for) Tj
+/F1 10 Tf 1 0 0 1 50 478.0 Tm (human-computer interaction researchers and practitioners.) Tj
+/F1 10 Tf 1 0 0 1 50 453.8 Tm (Keywords: Accessibility, Usability, Interaction Design, User Studies) Tj
+/F2 12 Tf 1 0 0 1 50 425.6 Tm (1 Introduction) Tj
+/F1 10 Tf 1 0 0 1 50 408.5 Tm (Voice user interfaces are increasingly embedded in smart speakers, mobile phones and) Tj
+/F1 10 Tf 1 0 0 1 50 394.3 Tm (telehealth platforms. For older adults, hands-free interaction can reduce barriers) Tj
+/F1 10 Tf 1 0 0 1 50 380.1 Tm (associated with small touch targets and complex menus. However, usability studies) Tj
+/F1 10 Tf 1 0 0 1 50 365.9 Tm (frequently report frustration when voice assistants misinterpret speech or fail to) Tj
+/F1 10 Tf 1 0 0 1 50 351.7 Tm (recover gracefully from errors.) Tj
+/F1 10 Tf 1 0 0 1 50 337.5 Tm (Human-computer interaction research has explored accessibility for older users in) Tj
+/F1 10 Tf 1 0 0 1 50 323.3 Tm (graphical interfaces, but conversational interaction design raises new questions about) Tj
+/F1 10 Tf 1 0 0 1 50 309.1 Tm (turn-taking, memory load and trust. This paper reports a longitudinal study that) Tj
+/F1 10 Tf 1 0 0 1 50 294.9 Tm (involved older adults as co-designers rather than passive evaluation participants.) Tj
+/F2 12 Tf 1 0 0 1 50 266.7 Tm (2 Study Design) Tj
+/F1 10 Tf 1 0 0 1 50 249.7 Tm (We recruited 36 participants aged 65 to 84 from urban and rural community centers. The) Tj
+/F1 10 Tf 1 0 0 1 50 235.5 Tm (study combined four co-design workshops, a twelve-week diary study and a controlled) Tj
+/F1 10 Tf 1 0 0 1 50 221.3 Tm (usability evaluation with three voice assistant prototypes. Participants completed tasks) Tj
+/F1 10 Tf 1 0 0 1 50 207.1 Tm (such as medication reminders, appointment scheduling and emergency contact calls.) Tj
+/F1 10 Tf 1 0 0 1 50 192.9 Tm (Our interaction design probes varied the verbosity of confirmations, the availability of) Tj
+/F1 10 Tf 1 0 0 1 50 178.7 Tm (spoken help and the strategy used to repair misunderstandings. Semi-structured) Tj
+/F1 10 Tf 1 0 0 1 50 164.5 Tm (interviews and thematic analysis were used to understand how participants experienced) Tj
+/F1 10 Tf 1 0 0 1 50 150.3 Tm (accessibility, agency and privacy. We also measured task completion time, error recovery) Tj
+/F1 10 Tf 1 0 0 1 50 136.1 Tm (rate and perceived usability with validated questionnaires.) Tj
+/F2 12 Tf 1 0 0 1 50 107.9 Tm (3 Findings) Tj
+/F1 10 Tf 1 0 0 1 50 90.8 Tm (Three themes emerged from the user studies. First, participants valued predictable) Tj
+/F1 10 Tf 1 0 0 1 50 76.6 Tm (confirmations that repeated critical information without slowing down simple commands.) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 1904 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 50 748.0 Tm (Second, recovery from recognition errors was the most important determinant of continued) Tj
+/F1 10 Tf 1 0 0 1 50 733.8 Tm (use: participants wanted the system to ask focused clarification questions rather than) Tj
+/F1 10 Tf 1 0 0 1 50 719.6 Tm (repeat the entire prompt. Third, participants expressed concern about who could hear) Tj
+/F1 10 Tf 1 0 0 1 50 705.4 Tm (their voice data and requested clear privacy controls.) Tj
+/F1 10 Tf 1 0 0 1 50 691.2 Tm (A comparison of the three prototypes showed that a mixed-initiative repair strategy) Tj
+/F1 10 Tf 1 0 0 1 50 677.0 Tm (improved task completion by 29 percent over a baseline that simply repeated the original) Tj
+/F1 10 Tf 1 0 0 1 50 662.8 Tm (question. Participants with mild hearing loss benefited most from adjustable speech rate) Tj
+/F1 10 Tf 1 0 0 1 50 648.6 Tm (and visual captions on a paired display. These results inform practical accessibility) Tj
+/F1 10 Tf 1 0 0 1 50 634.4 Tm (guidelines for voice interaction design.) Tj
+/F2 12 Tf 1 0 0 1 50 606.2 Tm (4 Discussion) Tj
+/F1 10 Tf 1 0 0 1 50 589.2 Tm (Our findings suggest that accessible voice interfaces should be designed for repair, not) Tj
+/F1 10 Tf 1 0 0 1 50 575.0 Tm (just recognition accuracy. Co-design sessions revealed that older adults bring rich) Tj
+/F1 10 Tf 1 0 0 1 50 560.8 Tm (strategies from human conversation and expect assistants to acknowledge confusion. We) Tj
+/F1 10 Tf 1 0 0 1 50 546.6 Tm (discuss how usability testing methods can be adapted to capture longitudinal learning) Tj
+/F1 10 Tf 1 0 0 1 50 532.4 Tm (effects and how human-AI interaction can support dignity and independence.) Tj
+/F1 10 Tf 1 0 0 1 50 518.2 Tm (We conclude with recommendations for designers, a summary of our evaluation toolkit, and) Tj
+/F1 10 Tf 1 0 0 1 50 504.0 Tm (directions for future work on multimodal feedback and caregiver involvement.) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 13 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+13 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 17 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+17 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000197 00000 n 
+0000000246 00000 n 
+0000000337 00000 n 
+0000000407 00000 n 
+0000000482 00000 n 
+0000000618 00000 n 
+0000004669 00000 n 
+0000004805 00000 n 
+0000006761 00000 n 
+0000006899 00000 n 
+0000006954 00000 n 
+0000007092 00000 n 
+0000007147 00000 n 
+0000007285 00000 n 
+0000007340 00000 n 
+0000007478 00000 n 
+trailer
+<< /Size 18 /Root 2 0 R /Info 1 0 R >>
+startxref
+7533
+%%EOF

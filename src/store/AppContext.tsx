@@ -1,0 +1,2949 @@
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import {
+  User,
+  UserRole,
+  Conference,
+  Paper,
+  PaperStatus,
+  CoAuthorInvitation,
+  Bid,
+  Assignment,
+  AssignmentConstraints,
+  ReviewFormConfig,
+  Review,
+  ReviewerInvitation,
+  CommitteeMember,
+  Programme,
+  Announcement,
+  AppNotification,
+  OutboxEmail,
+  AuditLogEntry,
+  ActivityEvent,
+  CallForPapers,
+  SessionItem,
+  ConferenceMembership,
+  ConferenceRole,
+  MembershipStatus,
+} from '../types';
+import {
+  SEED_USERS,
+  SEED_CONFERENCES,
+  SEED_REVIEW_FORM_CONFIG,
+  SEED_PAPERS,
+  SEED_REVIEWERS,
+  SEED_INVITATIONS,
+  SEED_BIDS,
+  SEED_ASSIGNMENTS,
+  SEED_REVIEWS,
+  SEED_PROGRAMME,
+  SEED_ANNOUNCEMENTS,
+  SEED_EMAILS,
+  SEED_NOTIFICATIONS,
+  SEED_AUDIT_LOGS,
+  SEED_ACTIVITY_FEED,
+  SEED_MEMBERSHIPS,
+  buildSeedMemberships,
+} from '../data/seed';
+import { buildReviewVersion } from '../services/anonymizer';
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  message?: string;
+  type: 'info' | 'success' | 'warning' | 'error';
+}
+
+interface AppContextType {
+  // State
+  users: User[];
+  currentUser: User | null;
+  activeConferenceId: string;
+  memberships: ConferenceMembership[];
+  availableRoles: UserRole[];
+  roleConferences: Conference[];
+  lastConferenceByRole: Partial<Record<ConferenceRole, string>>;
+  conferences: Conference[];
+  papers: Paper[];
+  reviewFormConfig: ReviewFormConfig;
+  bids: Bid[];
+  assignments: Assignment[];
+  assignmentConstraints: AssignmentConstraints;
+  reviews: Review[];
+  invitations: ReviewerInvitation[];
+  coAuthorInvitations: CoAuthorInvitation[];
+  committee: CommitteeMember[];
+  programme: Programme;
+  announcements: Announcement[];
+  notifications: AppNotification[];
+  emails: OutboxEmail[];
+  auditLogs: AuditLogEntry[];
+  activityFeed: ActivityEvent[];
+  simulatedCurrentDate: string; // YYYY-MM-DD
+  toasts: ToastMessage[];
+
+  // Helper getters
+  activeConference: Conference;
+  userNotifications: AppNotification[];
+  unreadNotificationCount: number;
+  getMemberships: (userId: string) => ConferenceMembership[];
+  getConferencesForRole: (userId: string, role: ConferenceRole) => Conference[];
+  addRoleToMembership: (userId: string, conferenceId: string, role: ConferenceRole) => void;
+  getNotificationsForWorkspace: (role: UserRole, conferenceId: string | null) => AppNotification[];
+
+  // Actions
+  login: (
+    email: string,
+    pass: string
+  ) => { success: boolean; requires2FA?: boolean; error?: string; role?: UserRole };
+  verify2FA: (code: string) => boolean;
+  demoLogin: (email: string, preferredRole?: UserRole) => void;
+  logout: () => void;
+  switchRole: (role: UserRole) => void;
+  registerUser: (
+    name: string,
+    email: string,
+    affiliation: string,
+    country: string,
+    interests: string[]
+  ) => void;
+  verifyEmailToken: (email: string) => void;
+  resetPassword: (email: string, newPassword: string) => { success: boolean; error?: string };
+  changePassword: (currentPassword: string, newPassword: string) => { success: boolean; error?: string };
+  updateUserProfile: (updates: Partial<User>) => void;
+  toggle2FA: (enabled: boolean) => void;
+  setActiveConferenceId: (id: string) => void;
+
+  submitPaper: (
+    data: Partial<Paper> & {
+      manuscriptFile: { name: string; size: number };
+      supplementaryFiles?: { name: string; size: number }[];
+    }
+  ) => string;
+  withdrawPaper: (paperId: string) => void;
+  getSubmissionUpdateWindow: (paperId: string) => { open: boolean; deadline: string; reason?: string };
+  updateSubmission: (
+    paperId: string,
+    updates: {
+      title?: string;
+      abstract?: string;
+      keywords?: string[];
+      track?: string;
+      type?: string;
+      manuscriptFile?: { name: string; size: number };
+    }
+  ) => { success: boolean; error?: string };
+  revisePaper: (paperId: string, file: { name: string; size: number }, notes?: string) => void;
+  uploadCameraReady: (paperId: string, file: { name: string; size: number }) => void;
+
+  saveBids: (
+    reviewerId: string,
+    newBids: { paperId: string; value: 'Want' | 'Maybe' | 'None' }[],
+    conferenceId?: string
+  ) => void;
+  assignReviewer: (paperId: string, reviewerId: string, conflictOverridden?: boolean, reason?: string) => boolean;
+  unassignReviewer: (assignmentId: string) => void;
+  updateAssignmentConstraints: (constraints: AssignmentConstraints) => void;
+  autoAssignReviewers: () => { assignedCount: number; warnings: string[] };
+
+  saveReview: (review: Omit<Review, 'id' | 'updatedAt'>) => { success: boolean; error?: string };
+  updateCFP: (conferenceId: string, cfp: CallForPapers) => { success: boolean; error?: string };
+  updateReviewFormConfig: (config: ReviewFormConfig) => void;
+  recordDecision: (paperId: string, recommendation: 'Accept' | 'Reject' | 'Revision', notes?: string) => void;
+  requestReviewClarification: (paperId: string, message: string) => void;
+  referToAreaChair: (paperId: string, areaChairName: string, note: string) => void;
+  saveShortlist: (paperIds: string[]) => void;
+
+  createConference: (conf: Omit<Conference, 'id' | 'chairId' | 'status' | 'requesterId'>) => Conference | null;
+  inviteReviewer: (email: string, name?: string) => { token: string };
+  respondToInvitation: (token: string, status: 'Accepted' | 'Declined', reason?: string) => void;
+
+  adminApproveConference: (conferenceId: string) => void;
+  adminRejectConference: (conferenceId: string, reason: string) => void;
+
+  saveProgramme: (sessions: SessionItem[], isPublished: boolean) => { success: boolean; clashes: string[] };
+  sendAnnouncement: (title: string, content: string, targetAudience: 'All' | 'Authors' | 'Reviewers' | 'Committee') => void;
+
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  addToast: (title: string, message?: string, type?: ToastMessage['type']) => void;
+  removeToast: (id: string) => void;
+
+  setSimulatedDate: (date: string) => void;
+  resetDemoData: () => void;
+  simulateTimeout: () => void;
+}
+
+const STORAGE_KEY = 'aicms_prototype_unified_store_v2_memberships';
+
+/**
+ * Sentinel used when the active role has no held conference. Layouts and the
+ * shared workspace gate render an empty state in that case instead of mounting
+ * conference-scoped pages, so this object must never carry real data.
+ */
+const EMPTY_CONFERENCE: Conference = {
+  id: '',
+  name: 'No conference selected',
+  acronym: '—',
+  description: '',
+  venue: '',
+  website: '',
+  contactEmail: '',
+  status: 'Active',
+  year: new Date().getFullYear(),
+  dates: '',
+};
+
+// Read storage synchronously once so initial render is accurate
+const readInitialStore = (): any => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (e) {
+    console.warn('Failed to parse initial state from localStorage:', e);
+    return null;
+  }
+};
+
+const initialStore = readInitialStore();
+
+const initialMemberships: ConferenceMembership[] =
+  Array.isArray(initialStore?.memberships) ? initialStore.memberships : SEED_MEMBERSHIPS;
+
+const isListedConference = (conference: Conference): boolean =>
+  conference.status !== 'Pending Approval' && conference.status !== 'Rejected';
+
+const availableRolesFor = (user: User | null, memberships: ConferenceMembership[]): UserRole[] => {
+  if (!user) return [];
+  if (user.roles.includes('Admin')) return ['Admin'];
+  const roles: UserRole[] = ['Author'];
+  const active = memberships.filter((m) => m.userId === user.id && m.status === 'Active');
+  if (active.some((m) => m.roles.includes('Reviewer'))) roles.push('Reviewer');
+  if (active.some((m) => m.roles.includes('Chair'))) roles.push('Chair');
+  return roles;
+};
+
+const conferencesForRole = (
+  user: User | null,
+  role: UserRole,
+  memberships: ConferenceMembership[],
+  conferences: Conference[]
+): Conference[] => {
+  if (!user || role === 'Admin') return [];
+  const ids = new Set(
+    memberships
+      .filter(
+        (m) =>
+          m.userId === user.id &&
+          m.status === 'Active' &&
+          m.roles.includes(role as ConferenceRole)
+      )
+      .map((m) => m.conferenceId)
+  );
+  return conferences.filter((c) => ids.has(c.id) && isListedConference(c));
+};
+
+const resolveRole = (user: User, memberships: ConferenceMembership[]): UserRole => {
+  const roles = availableRolesFor(user, memberships);
+  if (roles.length === 0) return user.activeRole;
+  return roles.includes(user.activeRole) ? user.activeRole : roles[0];
+};
+
+/**
+ * Older persisted demo stores predate per-track topic data. Backfill topics
+ * from the seed for the matching conference so semantic track suggestions work
+ * without requiring a full demo-data reset. User-edited topics are kept.
+ */
+const backfillSeedTrackTopics = (conferences: Conference[]): Conference[] => {
+  let changed = false;
+  const next = conferences.map((conference) => {
+    const cfp = conference.cfp;
+    if (!cfp || cfp.trackTopics) return conference;
+    const seedTopics = SEED_CONFERENCES.find(
+      (candidate) => candidate.id === conference.id
+    )?.cfp?.trackTopics;
+    if (!seedTopics) return conference;
+    const retainedTopics = Object.fromEntries(
+      Object.entries(seedTopics).filter(([trackName]) => cfp.tracks.includes(trackName))
+    );
+    if (Object.keys(retainedTopics).length === 0) return conference;
+    changed = true;
+    return { ...conference, cfp: { ...cfp, trackTopics: retainedTopics } };
+  });
+  return changed ? next : conferences;
+};
+
+const sanitizeUser = (rawUser: any): User | null => {
+  if (!rawUser) return null;
+  // User.roles is reserved for system-level roles. Conference roles come from memberships.
+  const roles: UserRole[] = Array.isArray(rawUser.roles) && rawUser.roles.includes('Admin')
+    ? ['Admin']
+    : [];
+  const activeRole: UserRole = roles.includes('Admin')
+    ? 'Admin'
+    : (['Author', 'Reviewer', 'Chair'].includes(rawUser.activeRole) ? rawUser.activeRole : 'Author');
+  return {
+    ...rawUser,
+    roles,
+    activeRole,
+  };
+};
+
+const reviewerIdentityIds = (member: CommitteeMember): string[] =>
+  Array.from(new Set([member.id, member.userId].filter((id): id is string => Boolean(id))));
+
+const reviewerMatchesId = (member: CommitteeMember, reviewerId: string): boolean =>
+  reviewerIdentityIds(member).includes(reviewerId);
+
+const buildPaperConferenceMap = (papers: Paper[]): Map<string, string> => {
+  const map = new Map<string, string>();
+  papers.forEach((paper) => map.set(paper.id, paper.conferenceId));
+  return map;
+};
+
+const getReviewerConferenceLoad = (
+  member: CommitteeMember,
+  assignments: Assignment[],
+  paperConference: Map<string, string>
+): number => {
+  const reviewerIds = new Set(reviewerIdentityIds(member));
+  return assignments.filter(
+    (assignment) =>
+      reviewerIds.has(assignment.reviewerId) &&
+      paperConference.get(assignment.paperId) === member.conferenceId
+  ).length;
+};
+
+const syncCommitteeAssignedCounts = (
+  members: CommitteeMember[],
+  assignments: Assignment[],
+  papers: Paper[]
+): CommitteeMember[] => {
+  const paperConference = buildPaperConferenceMap(papers);
+  let changed = false;
+
+  const next = members.map((member) => {
+    const assignedCount = getReviewerConferenceLoad(member, assignments, paperConference);
+    if (assignedCount === member.assignedCount) return member;
+    changed = true;
+    return { ...member, assignedCount };
+  });
+
+  return changed ? next : members;
+};
+
+interface ReviewerOverload {
+  reviewerId: string;
+  name: string;
+  load: number;
+  max: number;
+}
+
+const getOverloadedReviewers = (
+  members: CommitteeMember[],
+  assignments: Assignment[],
+  papers: Paper[],
+  conferenceId: string,
+  maxPapersPerReviewer: number
+): ReviewerOverload[] => {
+  const paperConference = buildPaperConferenceMap(papers);
+
+  return members
+    .filter((member) => member.conferenceId === conferenceId)
+    .map((member) => ({
+      reviewerId: member.id,
+      name: member.name,
+      load: getReviewerConferenceLoad(member, assignments, paperConference),
+      max: maxPapersPerReviewer,
+    }))
+    .filter((reviewer) => reviewer.load > reviewer.max);
+};
+
+const AppContext = createContext<AppContextType | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [users, setUsers] = useState<User[]>(() => {
+    if (initialStore?.users && Array.isArray(initialStore.users) && initialStore.users.length > 0) {
+      return initialStore.users.map((u: any) => sanitizeUser(u)).filter(Boolean) as User[];
+    }
+    return SEED_USERS;
+  });
+
+  const [memberships, setMemberships] = useState<ConferenceMembership[]>(() => initialMemberships);
+
+  const [lastConferenceByRoleByUser, setLastConferenceByRoleByUser] = useState<
+    Record<string, Partial<Record<ConferenceRole, string>>>
+  >(() => initialStore?.lastConferenceByRoleByUser || {});
+
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    let user: User | null;
+    if (initialStore?.currentUser !== undefined) {
+      user = sanitizeUser(initialStore.currentUser);
+    } else {
+      user = SEED_USERS[0]; // default to Author for immediate rich experience
+    }
+    if (!user) return null;
+    const role = resolveRole(user, initialMemberships);
+    return { ...user, activeRole: role };
+  });
+
+  const [activeConferenceId, setActiveConferenceIdState] = useState<string>(() => {
+    const user = currentUser;
+    if (!user) return '';
+    const role = user.activeRole;
+    const list = conferencesForRole(
+      user,
+      role,
+      initialMemberships,
+      initialStore?.conferences || SEED_CONFERENCES
+    );
+    const storedLast = initialStore?.lastConferenceByRoleByUser?.[user.id]?.[role as ConferenceRole];
+    if (storedLast && list.some((c) => c.id === storedLast)) return storedLast;
+    if (initialStore?.activeConferenceId && list.some((c: Conference) => c.id === initialStore.activeConferenceId)) {
+      return initialStore.activeConferenceId;
+    }
+    return list[0]?.id || '';
+  });
+
+  const [conferences, setConferences] = useState<Conference[]>(() =>
+    initialStore?.conferences
+      ? backfillSeedTrackTopics(initialStore.conferences)
+      : SEED_CONFERENCES
+  );
+
+  const [papers, setPapers] = useState<Paper[]>(
+    () => initialStore?.papers || SEED_PAPERS
+  );
+
+  const [reviewFormConfig, setReviewFormConfig] = useState<ReviewFormConfig>(
+    () => initialStore?.reviewFormConfig || SEED_REVIEW_FORM_CONFIG
+  );
+
+  const [bids, setBids] = useState<Bid[]>(
+    () => initialStore?.bids || SEED_BIDS
+  );
+
+  const [assignments, setAssignments] = useState<Assignment[]>(
+    () => initialStore?.assignments || SEED_ASSIGNMENTS
+  );
+
+  const [assignmentConstraints, setAssignmentConstraints] = useState<AssignmentConstraints>(
+    () => initialStore?.assignmentConstraints || {
+      reviewersPerPaper: 2,
+      maxPapersPerReviewer: 5,
+    }
+  );
+
+  const [reviews, setReviews] = useState<Review[]>(
+    () => initialStore?.reviews || SEED_REVIEWS
+  );
+
+  const [invitations, setInvitations] = useState<ReviewerInvitation[]>(
+    () => initialStore?.invitations || SEED_INVITATIONS
+  );
+
+  const [coAuthorInvitations, setCoAuthorInvitations] = useState<CoAuthorInvitation[]>(
+    () => (Array.isArray(initialStore?.coAuthorInvitations) ? initialStore.coAuthorInvitations : [])
+  );
+
+  const [committee, setCommittee] = useState<CommitteeMember[]>(() =>
+    syncCommitteeAssignedCounts(
+      initialStore?.committee || SEED_REVIEWERS,
+      initialStore?.assignments || SEED_ASSIGNMENTS,
+      initialStore?.papers || SEED_PAPERS
+    )
+  );
+
+  // Keep a synchronous mirror of assignments so rapid calls cannot pass limit
+  // checks against a render snapshot that has not committed yet.
+  const assignmentsRef = useRef<Assignment[]>(assignments);
+
+  useEffect(() => {
+    assignmentsRef.current = assignments;
+  }, [assignments]);
+
+  // committee.assignedCount is display state only; assignments are the source
+  // of truth. Recompute it whenever assignments, papers, or the roster changes.
+  useEffect(() => {
+    setCommittee((prev) => syncCommitteeAssignedCounts(prev, assignments, papers));
+  }, [assignments, papers, committee]);
+
+  const [programme, setProgramme] = useState<Programme>(
+    () => initialStore?.programme || SEED_PROGRAMME
+  );
+
+  const [announcements, setAnnouncements] = useState<Announcement[]>(
+    () => initialStore?.announcements || SEED_ANNOUNCEMENTS
+  );
+
+  const [notifications, setNotifications] = useState<AppNotification[]>(
+    () => initialStore?.notifications || SEED_NOTIFICATIONS
+  );
+
+  const [emails, setEmails] = useState<OutboxEmail[]>(
+    () => initialStore?.emails || SEED_EMAILS
+  );
+
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(
+    () => initialStore?.auditLogs || SEED_AUDIT_LOGS
+  );
+
+  const [activityFeed, setActivityFeed] = useState<ActivityEvent[]>(
+    () => initialStore?.activityFeed || SEED_ACTIVITY_FEED
+  );
+
+  const [simulatedCurrentDate, setSimulatedDateState] = useState<string>(
+    () => initialStore?.simulatedCurrentDate || '2026-11-09'
+  );
+
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Save to localStorage when state changes
+  useEffect(() => {
+    try {
+      const payload = {
+        users,
+        currentUser,
+        activeConferenceId,
+        memberships,
+        lastConferenceByRoleByUser,
+        conferences,
+        papers,
+        reviewFormConfig,
+        bids,
+        assignments,
+        assignmentConstraints,
+        reviews,
+        invitations,
+        coAuthorInvitations,
+        committee,
+        programme,
+        announcements,
+        notifications,
+        emails,
+        auditLogs,
+        activityFeed,
+        simulatedCurrentDate,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch (e) {
+      console.warn('Failed to save to localStorage:', e);
+    }
+  }, [
+    users,
+    currentUser,
+    activeConferenceId,
+    memberships,
+    lastConferenceByRoleByUser,
+    conferences,
+    papers,
+    reviewFormConfig,
+    bids,
+    assignments,
+    assignmentConstraints,
+    reviews,
+    invitations,
+    coAuthorInvitations,
+    committee,
+    programme,
+    announcements,
+    notifications,
+    emails,
+    auditLogs,
+    activityFeed,
+    simulatedCurrentDate,
+  ]);
+
+  // Toast Helper
+  const addToast = React.useCallback((title: string, message?: string, type: ToastMessage['type'] = 'info') => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
+    setToasts((prev) => [...prev, { id, title, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const removeToast = React.useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Activity & Audit log append helper
+  const recordEvent = (
+    action: string,
+    details: string,
+    type: ActivityEvent['type'] = 'submission',
+    targetId?: string,
+    conferenceId?: string
+  ) => {
+    const now = new Date().toISOString();
+    const actor = currentUser || { id: 'sys', email: 'system@aicms.org', name: 'System', activeRole: 'Admin' as UserRole };
+    const accountActions = [
+      'LOGIN',
+      'LOGOUT',
+      'REGISTER',
+      'SWITCH_ROLE',
+      'PASSWORD_RESET',
+      'CHANGE_PASSWORD',
+      'UPDATE_PROFILE',
+      'TOGGLE_2FA',
+    ];
+    const resolvedConferenceId =
+      conferenceId ?? (accountActions.includes(action) ? undefined : activeConferenceId || undefined);
+
+    // Audit log (immutable, read-only)
+    const auditEntry: AuditLogEntry = {
+      id: `aud-${Date.now()}`,
+      timestamp: now,
+      userId: actor.id,
+      userEmail: actor.email,
+      userRole: actor.activeRole,
+      action,
+      details,
+      targetId,
+    };
+    setAuditLogs((prev) => [auditEntry, ...prev]);
+
+    // Activity feed
+    const actEntry: ActivityEvent = {
+      id: `act-${Date.now()}`,
+      timestamp: 'Just now',
+      user: actor.name,
+      role: actor.activeRole,
+      type,
+      description: details,
+      conferenceId: resolvedConferenceId,
+    };
+    setActivityFeed((prev) => [actEntry, ...prev]);
+  };
+
+  // Membership getters
+  const availableRoles = availableRolesFor(currentUser, memberships);
+  const roleConferences = currentUser
+    ? conferencesForRole(currentUser, currentUser.activeRole, memberships, conferences)
+    : [];
+  const activeConference =
+    roleConferences.find((c) => c.id === activeConferenceId) || roleConferences[0] || EMPTY_CONFERENCE;
+  const lastConferenceByRole = currentUser
+    ? (lastConferenceByRoleByUser[currentUser.id] || {})
+    : {};
+
+  // Keep the active conference aligned with the selected role's held conferences.
+  useEffect(() => {
+    if (!currentUser || currentUser.roles.includes('Admin')) return;
+    if (activeConferenceId && roleConferences.some((c) => c.id === activeConferenceId)) return;
+    const next = roleConferences[0]?.id || '';
+    if (next !== activeConferenceId) {
+      setActiveConferenceIdState(next);
+    }
+    if (next && currentUser.activeRole !== 'Admin') {
+      setLastConferenceByRoleByUser((prev) => ({
+        ...prev,
+        [currentUser.id]: {
+          ...(prev[currentUser.id] || {}),
+          [currentUser.activeRole as ConferenceRole]: next,
+        },
+      }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.activeRole, activeConferenceId, roleConferences.map((c) => c.id).join('|')]);
+
+  const getMemberships = (userId: string) =>
+    memberships.filter((m) => m.userId === userId);
+
+  const getConferencesForRole = (userId: string, role: ConferenceRole) => {
+    const user = users.find((u) => u.id === userId) || null;
+    return conferencesForRole(user, role, memberships, conferences);
+  };
+
+  const addRoleToMembership = (userId: string, conferenceId: string, role: ConferenceRole) => {
+    if (!userId || !conferenceId) return;
+    setMemberships((prev) => {
+      const existing = prev.find((m) => m.userId === userId && m.conferenceId === conferenceId);
+      if (existing) {
+        const hasRole = existing.roles.includes(role);
+        if (existing.status === 'Active' && hasRole) return prev;
+        const roles = hasRole ? existing.roles : [...existing.roles, role];
+        return prev.map((m) =>
+          m.id === existing.id ? { ...m, roles, status: 'Active' as MembershipStatus } : m
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `mem-${userId}-${conferenceId}`,
+          userId,
+          conferenceId,
+          roles: [role],
+          status: 'Active',
+          createdAt: new Date().toISOString(),
+        },
+      ];
+    });
+  };
+
+  const userNotifications = notifications.filter(
+    (n) => !currentUser || n.userId === currentUser.id || n.userId === 'all'
+  );
+
+  const getNotificationsForWorkspace = (role: UserRole, conferenceId: string | null) => {
+    if (!conferenceId) return [];
+    return userNotifications.filter((n) => {
+      // Requester-scoped governance updates (own conference proposals) follow
+      // the user across workspaces; they are not conference dashboard data.
+      if (n.link && /^\/requests(\/|$)/.test(n.link)) return true;
+      if (n.conferenceId !== conferenceId) return false;
+      const rolePrefix = /^\/(author|reviewer|chair|admin)(\/|$)/.exec(n.link)?.[1];
+      return !rolePrefix || rolePrefix === role.toLowerCase();
+    });
+  };
+
+  const unreadNotificationCount = currentUser
+    ? currentUser.roles.includes('Admin')
+      ? userNotifications.filter((n) => !n.read).length
+      : getNotificationsForWorkspace(currentUser.activeRole, activeConferenceId).filter((n) => !n.read).length
+    : 0;
+
+  const findConferenceChair = (conferenceId: string): User | undefined => {
+    const conf = conferences.find((c) => c.id === conferenceId);
+    const chairMembership = memberships.find(
+      (m) =>
+        m.conferenceId === conferenceId &&
+        m.status === 'Active' &&
+        m.roles.includes('Chair')
+    );
+    const chairId = conf?.chairId || chairMembership?.userId;
+    return users.find((u) => u.id === chairId);
+  };
+
+  const selectWorkspace = (user: User, role: UserRole, nextMemberships = memberships) => {
+    const list = conferencesForRole(user, role, nextMemberships, conferences);
+    const storedLast = (lastConferenceByRoleByUser[user.id] || {})[role as ConferenceRole];
+    const chosen =
+      (storedLast && list.some((c) => c.id === storedLast) ? storedLast : list[0]?.id) || '';
+    setCurrentUser({ ...user, activeRole: role });
+    setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, activeRole: role } : u)));
+    setActiveConferenceIdState(chosen);
+    if (role !== 'Admin' && chosen) {
+      setLastConferenceByRoleByUser((prev) => ({
+        ...prev,
+        [user.id]: { ...(prev[user.id] || {}), [role as ConferenceRole]: chosen },
+      }));
+    }
+  };
+
+  // Authentication & Session
+  const login = (email: string, pass: string) => {
+    const user = users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+    if (!user) {
+      return { success: false, error: 'Invalid email or password.' };
+    }
+    if (user.password && user.password !== pass) {
+      return { success: false, error: 'Invalid email or password.' };
+    }
+    if (!user.emailVerified) {
+      return {
+        success: false,
+        error: 'Email address is not verified. Please check your Mock Email Outbox to verify your account.',
+      };
+    }
+    if (user.twoFactorEnabled) {
+      return { success: true, requires2FA: true };
+    }
+
+    const role = resolveRole(user, memberships);
+    selectWorkspace(user, role);
+    recordEvent('LOGIN', `User ${user.email} signed into system with role ${role}`, 'login');
+    addToast('Welcome back!', `Logged in as ${user.name} (${role})`, 'success');
+    return { success: true, requires2FA: false, role };
+  };
+
+  const verify2FA = (code: string) => {
+    if (code === '000000') {
+      return false; // Error condition specified in requirements!
+    }
+    return true;
+  };
+
+  const demoLogin = (email: string, preferredRole?: UserRole) => {
+    const user = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+    if (user) {
+      const heldRoles = availableRolesFor(user, memberships);
+      const role =
+        preferredRole && heldRoles.includes(preferredRole)
+          ? preferredRole
+          : resolveRole(user, memberships);
+      selectWorkspace(user, role);
+      recordEvent('LOGIN', `Switched session to ${user.name} (${role})`, 'login');
+      addToast('Switched Persona', `Active user: ${user.name} [${role}]`, 'info');
+    }
+  };
+
+  const logout = () => {
+    if (currentUser) {
+      recordEvent('LOGOUT', `User ${currentUser.email} logged out of session`, 'login');
+    }
+    setCurrentUser(null);
+    addToast('Logged Out', 'Your session has ended successfully.', 'info');
+  };
+
+  const switchRole = (newRole: UserRole) => {
+    if (!currentUser) return;
+    if (!availableRoles.includes(newRole)) {
+      addToast('Role Unavailable', `You do not hold the ${newRole} role.`, 'error');
+      return;
+    }
+    selectWorkspace(currentUser, newRole);
+    recordEvent('SWITCH_ROLE', `User ${currentUser.email} switched active role to ${newRole}`, 'login');
+    addToast('Role Switched', `Active workspace changed to ${newRole}.`, 'info');
+  };
+
+  const registerUser = (
+    name: string,
+    email: string,
+    affiliation: string,
+    country: string,
+    interests: string[]
+  ) => {
+    const now = new Date().toISOString();
+
+    const newUser: User = {
+      id: `user-${Date.now()}`,
+      name,
+      email,
+      password: 'password',
+      roles: [],
+      activeRole: 'Author',
+      affiliation,
+      country,
+      interests,
+      twoFactorEnabled: false,
+      emailVerified: false,
+    };
+
+    setUsers((prev) => [...prev, newUser]);
+
+    // Standard author verification email
+    const verificationEmail: OutboxEmail = {
+      id: `mail-${Date.now()}`,
+      to: email,
+      subject: 'Verify your AICMS Account',
+      body: `Dear ${name},\n\nThank you for registering on AICMS. Please click the verification link below to activate your Author account.`,
+      actionUrl: `#/verify-email?email=${encodeURIComponent(email)}`,
+      actionText: 'Activate My Account',
+      sentAt: now,
+      type: 'verification',
+    };
+    setEmails((prev) => [verificationEmail, ...prev]);
+
+    // Co-author invitations: when a person registers with an e-mail address that
+    // was listed as a co-author, link the account to those papers and make them
+    // an Author in each of those conferences.
+    const pendingCoAuthor = coAuthorInvitations.filter(
+      (inv) => inv.status === 'Pending' && inv.email.toLowerCase() === email.trim().toLowerCase()
+    );
+    if (pendingCoAuthor.length > 0) {
+      const linkedNotifications: AppNotification[] = [];
+      pendingCoAuthor.forEach((inv, idx) => {
+        addRoleToMembership(newUser.id, inv.conferenceId, 'Author');
+        linkedNotifications.push({
+          id: `notif-${Date.now()}-coreg-${idx}`,
+          userId: newUser.id,
+          title: `Linked to paper ${inv.paperId}`,
+          message: `You are listed as a co-author of paper ${inv.paperId}. It now appears on your Author dashboard.`,
+          link: `/author/papers/${inv.paperId}`,
+          read: false,
+          createdAt: now,
+          type: 'submission',
+          conferenceId: inv.conferenceId,
+        });
+        if (inv.invitedBy) {
+          linkedNotifications.push({
+            id: `notif-${Date.now()}-coreg-sub-${idx}`,
+            userId: inv.invitedBy,
+            title: `Co-author registered: ${inv.paperId}`,
+            message: `${name} (${email}) created an account and is now linked to paper ${inv.paperId}.`,
+            link: `/author/papers/${inv.paperId}`,
+            read: false,
+            createdAt: now,
+            type: 'submission',
+            conferenceId: inv.conferenceId,
+          });
+        }
+      });
+      setCoAuthorInvitations((prev) =>
+        prev.map((inv) =>
+          pendingCoAuthor.some((p) => p.id === inv.id)
+            ? { ...inv, status: 'Registered' as const, registeredAt: now }
+            : inv
+        )
+      );
+      // Fetch the remaining details from the new account into the paper.
+      setPapers((prev) =>
+        prev.map((paper) => {
+          if (!pendingCoAuthor.some((inv) => inv.paperId === paper.id)) return paper;
+          return {
+            ...paper,
+            authors: paper.authors.map((a) =>
+              a.email.toLowerCase() === email.trim().toLowerCase()
+                ? { ...a, name, affiliation, country }
+                : a
+            ),
+          };
+        })
+      );
+      setNotifications((prev) => [...linkedNotifications, ...prev]);
+    }
+
+    recordEvent('REGISTER', `New user registered: ${email} (${affiliation})`, 'submission');
+    addToast('Account Created', 'A verification email has been dispatched to your Mock Outbox.', 'success');
+    if (pendingCoAuthor.length > 0) {
+      addToast(
+        'Co-author Papers Linked',
+        `${pendingCoAuthor.length} paper(s) listing you as co-author were linked to your new account.`,
+        'info'
+      );
+    }
+  };
+
+  const verifyEmailToken = (email: string) => {
+    setUsers((prev) =>
+      prev.map((u) => (u.email.toLowerCase() === email.toLowerCase() ? { ...u, emailVerified: true } : u))
+    );
+    addToast('Email Verified', 'Your account is now activated. You may proceed to login.', 'success');
+  };
+
+  const resetPassword = (email: string, newPassword: string): { success: boolean; error?: string } => {
+    const targetEmail = email.trim().toLowerCase();
+    const match = users.find((u) => u.email.toLowerCase() === targetEmail) || users[0];
+    if (!match) {
+      return { success: false, error: 'No matching account found.' };
+    }
+    setUsers((prev) =>
+      prev.map((u) => (u.id === match.id ? { ...u, password: newPassword } : u))
+    );
+    if (currentUser && currentUser.id === match.id) {
+      setCurrentUser({ ...currentUser, password: newPassword });
+    }
+    recordEvent('PASSWORD_RESET', `Password updated for ${match.email}; prior credentials invalidated.`, 'login');
+    addToast('Password Reset Complete', 'Your old credentials have been invalidated. Please sign in.', 'success');
+    return { success: true };
+  };
+
+  const changePassword = (currentPassword: string, newPassword: string): { success: boolean; error?: string } => {
+    if (!currentUser) {
+      return { success: false, error: 'You must be signed in to change your password.' };
+    }
+    if (currentUser.password && currentUser.password !== currentPassword) {
+      return { success: false, error: 'Current password is incorrect.' };
+    }
+    const updatedUser: User = { ...currentUser, password: newPassword };
+    setCurrentUser(updatedUser);
+    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    recordEvent('CHANGE_PASSWORD', `User ${updatedUser.email} updated account password`, 'login');
+    addToast('Password Changed', 'Your account password has been updated.', 'success');
+    return { success: true };
+  };
+
+  const updateUserProfile = (updates: Partial<User>) => {
+    if (!currentUser) return;
+    const updatedUser: User = { ...currentUser, ...updates };
+    setCurrentUser(updatedUser);
+    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    // Sync committee profile if user is on committee
+    setCommittee((prev) =>
+      prev.map((c) =>
+        c.userId === updatedUser.id || c.email.toLowerCase() === updatedUser.email.toLowerCase()
+          ? {
+              ...c,
+              name: updatedUser.name,
+              affiliation: updatedUser.affiliation,
+              topics: updatedUser.interests.length > 0 ? updatedUser.interests : c.topics,
+            }
+          : c
+      )
+    );
+    recordEvent('UPDATE_PROFILE', `Profile details updated for ${updatedUser.email}`, 'submission');
+    addToast('Profile Saved', 'Your profile and preferences have been updated.', 'success');
+  };
+
+  const toggle2FA = (enabled: boolean) => {
+    if (!currentUser) return;
+    const updatedUser: User = { ...currentUser, twoFactorEnabled: enabled };
+    setCurrentUser(updatedUser);
+    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    recordEvent('TOGGLE_2FA', `Two-factor authentication ${enabled ? 'enabled' : 'disabled'} for ${updatedUser.email}`, 'login');
+    addToast(
+      enabled ? '2FA Enabled' : '2FA Disabled',
+      enabled ? 'A verification code will be required on your next sign-in.' : 'Two-factor verification turned off.',
+      enabled ? 'success' : 'warning'
+    );
+  };
+
+  const setActiveConferenceId = (id: string) => {
+    if (!currentUser || currentUser.roles.includes('Admin')) return;
+    const allowed = conferencesForRole(
+      currentUser,
+      currentUser.activeRole,
+      memberships,
+      conferences
+    );
+    const conf = allowed.find((c) => c.id === id);
+    if (!conf) {
+      addToast(
+        'Conference Unavailable',
+        'You can only switch to a conference you hold in the active role.',
+        'error'
+      );
+      return;
+    }
+    setActiveConferenceIdState(id);
+    setLastConferenceByRoleByUser((prev) => ({
+      ...prev,
+      [currentUser.id]: {
+        ...(prev[currentUser.id] || {}),
+        [currentUser.activeRole as ConferenceRole]: id,
+      },
+    }));
+    addToast('Conference Selected', `Active context: ${conf.name}`, 'info');
+  };
+
+  // Submit Paper
+  const submitPaper = (
+    data: Partial<Paper> & {
+      manuscriptFile: { name: string; size: number };
+      supplementaryFiles?: { name: string; size: number }[];
+    }
+  ): string => {
+    const maxNumericId = papers.reduce((max, p) => {
+      const match = /^P-(\d+)$/i.exec(p.id);
+      if (!match) return max;
+      const num = parseInt(match[1], 10);
+      return Number.isFinite(num) && num > max ? num : max;
+    }, 1000);
+    const paperId = `P-${maxNumericId + 1}`;
+    const now = new Date().toISOString();
+    const authorUser = currentUser || users[0];
+    const targetConf =
+      conferences.find((c) => c.id === (data.conferenceId || activeConferenceId)) || activeConference;
+    const targetConferenceId = targetConf.id;
+    if (!targetConferenceId) {
+      addToast('Submission Unavailable', 'Select a conference before submitting a paper.', 'error');
+      return '';
+    }
+
+    const suppEntries = (data.supplementaryFiles || []).map((sf) => ({
+      name: sf.name,
+      size: sf.size,
+      uploadedAt: now,
+      type: 'supplementary' as const,
+      version: 1,
+    }));
+
+    // Resolve the author list. Co-authors that already have an AICMS account use
+    // the details from that account; the rest keep what the submitter entered and
+    // are invited by e-mail below.
+    const submittedAuthors =
+      data.authors && data.authors.length > 0
+        ? data.authors
+        : [
+            {
+              name: authorUser.name,
+              email: authorUser.email,
+              affiliation: authorUser.affiliation,
+              country: authorUser.country,
+              isCorresponding: true,
+            },
+          ];
+    const resolvedAuthors = submittedAuthors.map((a) => {
+      const cleanEmail = a.email.trim();
+      if (cleanEmail.toLowerCase() === authorUser.email.toLowerCase()) return a;
+      const matched = users.find((u) => u.email.toLowerCase() === cleanEmail.toLowerCase());
+      if (matched) {
+        return {
+          ...a,
+          name: matched.name,
+          email: matched.email,
+          affiliation: matched.affiliation,
+          country: matched.country || a.country,
+        };
+      }
+      return { ...a, email: cleanEmail, affiliation: a.affiliation || 'Pending registration' };
+    });
+
+    const newPaper: Paper = {
+      id: paperId,
+      conferenceId: targetConferenceId,
+      title: data.title || 'Untitled Manuscript',
+      abstract: data.abstract || '',
+      keywords: data.keywords || ['Artificial Intelligence'],
+      track: data.track || targetConf.cfp?.tracks[0] || 'Artificial Intelligence & Machine Learning',
+      type: data.type || 'Full Paper',
+      authors: resolvedAuthors,
+      authorId: authorUser.id,
+      coiList: data.coiList || [authorUser.affiliation],
+      status: 'Submitted',
+      submittedAt: now,
+      updatedAt: now,
+      files: [
+        // Keep the manuscript last: paper detail, reviewer, and chair views
+        // treat the final file entry as the current manuscript.
+        ...suppEntries,
+        {
+          name: data.manuscriptFile.name,
+          size: data.manuscriptFile.size,
+          uploadedAt: now,
+          type: 'manuscript',
+          version: 1,
+        },
+      ],
+      versionHistory: [
+        {
+          version: 1,
+          status: 'Submitted',
+          note: 'Manuscript uploaded via submission portal with AI prefill verification.',
+          timestamp: now,
+          fileName: data.manuscriptFile.name,
+        },
+      ],
+    };
+
+    // Double-blind: build the anonymized review copy automatically.
+    newPaper.reviewVersion = buildReviewVersion(newPaper, now);
+
+    setPapers((prev) => [newPaper, ...prev]);
+
+    // R4: submitting a paper automatically grants Author for that conference.
+    addRoleToMembership(authorUser.id, targetConferenceId, 'Author');
+    if (currentUser && currentUser.activeRole === 'Author') {
+      setActiveConferenceIdState(targetConferenceId);
+      setLastConferenceByRoleByUser((prev) => ({
+        ...prev,
+        [currentUser.id]: {
+          ...(prev[currentUser.id] || {}),
+          Author: targetConferenceId,
+        },
+      }));
+    }
+
+    // Co-authors: registered users are linked right away, everyone else gets an
+    // e-mail invitation to register (their details are linked after they do).
+    const coAuthorList = resolvedAuthors.filter(
+      (a) => a.email.trim() && a.email.trim().toLowerCase() !== authorUser.email.toLowerCase()
+    );
+    const newCoInvites: CoAuthorInvitation[] = [];
+    const coEmails: OutboxEmail[] = [];
+    const coNotifications: AppNotification[] = [];
+    coAuthorList.forEach((co, idx) => {
+      const stamp = `${Date.now()}-${idx}`;
+      const matched = users.find((u) => u.email.toLowerCase() === co.email.trim().toLowerCase());
+      if (matched) {
+        addRoleToMembership(matched.id, targetConferenceId, 'Author');
+        coNotifications.push({
+          id: `notif-${stamp}-co`,
+          userId: matched.id,
+          title: `Added as co-author: ${paperId}`,
+          message: `${authorUser.name} listed you as a co-author of "${newPaper.title}" (${targetConf.acronym}).`,
+          link: `/author/papers/${paperId}`,
+          read: false,
+          createdAt: now,
+          type: 'submission',
+          conferenceId: targetConferenceId,
+        });
+        coEmails.push({
+          id: `mail-${stamp}-co`,
+          to: matched.email,
+          subject: `You were added as a co-author on ${paperId} - ${targetConf.acronym}`,
+          body: `Dear ${matched.name},\n\n${authorUser.name} added you as a co-author of "${newPaper.title}", submitted to ${targetConf.name}.\n\nYou already have an AICMS account, so sign in as usual. The paper now appears on your Author dashboard for this conference.`,
+          actionUrl: `#/author/papers/${paperId}`,
+          actionText: 'View Paper',
+          sentAt: now,
+          type: 'submission_confirm',
+          conferenceId: targetConferenceId,
+        });
+      } else {
+        const token = `co-${paperId.toLowerCase()}-${stamp}`;
+        newCoInvites.push({
+          id: `coinv-${stamp}`,
+          token,
+          email: co.email.trim(),
+          name: co.name,
+          paperId,
+          conferenceId: targetConferenceId,
+          invitedBy: authorUser.id,
+          invitedAt: now,
+          status: 'Pending',
+        });
+        coEmails.push({
+          id: `mail-${stamp}-coinv`,
+          to: co.email.trim(),
+          subject: `You were added as a co-author on ${paperId} - ${targetConf.acronym}`,
+          body: `Dear ${co.name || 'Colleague'},\n\n${authorUser.name} listed you as a co-author of "${newPaper.title}", submitted to ${targetConf.name}.\n\nYou do not have an AICMS account yet. Please register with this e-mail address (${co.email.trim()}). Your account starts as an Author account and is linked to this paper automatically, and your remaining details are taken from your profile.`,
+          actionUrl: `#/register?email=${encodeURIComponent(co.email.trim())}&coauthor=${token}`,
+          actionText: 'Register and Join Paper',
+          sentAt: now,
+          type: 'invitation',
+          conferenceId: targetConferenceId,
+        });
+      }
+    });
+    if (newCoInvites.length > 0) setCoAuthorInvitations((prev) => [...newCoInvites, ...prev]);
+    if (coNotifications.length > 0) setNotifications((prev) => [...coNotifications, ...prev]);
+    if (coEmails.length > 0) setEmails((prev) => [...coEmails, ...prev]);
+
+    // Send confirmation email
+    const confirmMail: OutboxEmail = {
+      id: `mail-${Date.now()}`,
+      to: authorUser.email,
+      subject: `Submission Receipt: ${paperId} - ${targetConf.name}`,
+      body: `Dear ${authorUser.name},\n\nYour manuscript "${newPaper.title}" has been successfully submitted to ${targetConf.name}.\nPaper ID: ${paperId}\nTrack: ${newPaper.track}\n\nYou may monitor review status on your Author dashboard.`,
+      actionUrl: `#/author/papers/${paperId}`,
+      actionText: 'Track Submission Status',
+      sentAt: now,
+      type: 'submission_confirm',
+      conferenceId: targetConferenceId,
+    };
+    setEmails((prev) => [confirmMail, ...prev]);
+
+    // Send notification to the conference's Chair
+    const chairUser = findConferenceChair(targetConferenceId);
+    if (chairUser) {
+      const chairNotif: AppNotification = {
+        id: `notif-${Date.now()}-chair`,
+        userId: chairUser.id,
+        title: `New Paper Submitted: ${paperId}`,
+        message: `"${newPaper.title}" was submitted to ${newPaper.track} by ${authorUser.name}.`,
+        link: `/chair/papers/${paperId}`,
+        read: false,
+        createdAt: now,
+        type: 'submission',
+        conferenceId: targetConferenceId,
+      };
+      setNotifications((prev) => [chairNotif, ...prev]);
+    }
+
+    // Send notification to Author
+    const authorNotif: AppNotification = {
+      id: `notif-${Date.now()}-author`,
+      userId: authorUser.id,
+      title: `Paper Submitted (${paperId})`,
+      message: `Your paper has entered the review pipeline for ${targetConf.acronym}.`,
+      link: `/author/papers/${paperId}`,
+      read: false,
+      createdAt: now,
+      type: 'submission',
+      conferenceId: targetConferenceId,
+    };
+    setNotifications((prev) => [authorNotif, ...prev]);
+
+    recordEvent(
+      'SUBMIT_PAPER',
+      `Author ${authorUser.email} submitted ${paperId}: "${newPaper.title}"`,
+      'submission',
+      paperId,
+      targetConferenceId
+    );
+    addToast('Paper Submitted!', `Assigned reference ID ${paperId}. Confirmation dispatched to outbox.`, 'success');
+    if (newCoInvites.length > 0) {
+      addToast(
+        'Co-author Invitations Sent',
+        `${newCoInvites.length} co-author(s) are not registered yet. Invitation e-mail(s) were sent (see Outbox).`,
+        'info'
+      );
+    }
+
+    return paperId;
+  };
+
+  // Authors may update a submitted paper only until the submission deadline.
+  const getSubmissionUpdateWindow = (
+    paperId: string
+  ): { open: boolean; deadline: string; reason?: string } => {
+    const paper = papers.find((p) => p.id === paperId);
+    if (!paper) return { open: false, deadline: '', reason: 'Paper not found.' };
+    const conf = conferences.find((c) => c.id === paper.conferenceId);
+    const deadline = conf?.cfp?.deadlines?.submission || '';
+    const editable: PaperStatus[] = ['Submitted', 'Under Review'];
+    if (!editable.includes(paper.status)) {
+      return {
+        open: false,
+        deadline,
+        reason: `Papers with status "${paper.status}" cannot be updated.`,
+      };
+    }
+    if (deadline && simulatedCurrentDate > deadline) {
+      return {
+        open: false,
+        deadline,
+        reason: `The submission deadline (${deadline}) has passed. Updates are no longer available.`,
+      };
+    }
+    return { open: true, deadline };
+  };
+
+  const updateSubmission = (
+    paperId: string,
+    updates: {
+      title?: string;
+      abstract?: string;
+      keywords?: string[];
+      track?: string;
+      type?: string;
+      manuscriptFile?: { name: string; size: number };
+    }
+  ): { success: boolean; error?: string } => {
+    const target = papers.find((p) => p.id === paperId);
+    if (!target) return { success: false, error: 'Paper not found.' };
+
+    const isOwner =
+      Boolean(currentUser) &&
+      (target.authorId === currentUser!.id ||
+        target.authors.some((a) => a.email.toLowerCase() === currentUser!.email.toLowerCase()));
+    if (!isOwner) {
+      return { success: false, error: 'Only the authors of this paper can update it.' };
+    }
+
+    const updateWindow = getSubmissionUpdateWindow(paperId);
+    if (!updateWindow.open) {
+      const error = updateWindow.reason || 'Updates are closed for this paper.';
+      addToast('Update Not Allowed', error, 'error');
+      return { success: false, error };
+    }
+
+    const now = new Date().toISOString();
+    const nextVersion = updates.manuscriptFile
+      ? target.files.reduce((max, f) => Math.max(max, f.version || 1), 1) + 1
+      : target.files.reduce((max, f) => Math.max(max, f.version || 1), 1);
+
+    const changed: string[] = [];
+    if (updates.title !== undefined && updates.title !== target.title) changed.push('title');
+    if (updates.abstract !== undefined && updates.abstract !== target.abstract) changed.push('abstract');
+    if (updates.keywords && updates.keywords.join(',') !== target.keywords.join(',')) changed.push('keywords');
+    if (updates.track !== undefined && updates.track !== target.track) changed.push('track');
+    if (updates.type !== undefined && updates.type !== target.type) changed.push('paper type');
+    if (updates.manuscriptFile) changed.push('manuscript file');
+    if (changed.length === 0) {
+      return { success: false, error: 'No changes to save.' };
+    }
+
+    const nextFiles = updates.manuscriptFile
+      ? [
+          ...target.files,
+          {
+            name: updates.manuscriptFile.name,
+            size: updates.manuscriptFile.size,
+            uploadedAt: now,
+            type: 'manuscript' as const,
+            version: nextVersion,
+          },
+        ]
+      : target.files;
+
+    const updated: Paper = {
+      ...target,
+      title: updates.title ?? target.title,
+      abstract: updates.abstract ?? target.abstract,
+      keywords: updates.keywords ?? target.keywords,
+      track: updates.track ?? target.track,
+      type: updates.type ?? target.type,
+      files: nextFiles,
+      updatedAt: now,
+      versionHistory: [
+        ...target.versionHistory,
+        {
+          version: nextVersion,
+          status: target.status,
+          note: `Submission updated by author before the deadline (${changed.join(', ')}).`,
+          timestamp: now,
+          fileName: updates.manuscriptFile?.name || nextFiles[nextFiles.length - 1]?.name || '',
+        },
+      ],
+    };
+    // Re-generate the anonymized review copy from the updated paper.
+    updated.reviewVersion = buildReviewVersion(updated, now);
+
+    setPapers((prev) => prev.map((p) => (p.id === paperId ? updated : p)));
+
+    const chairUser = findConferenceChair(target.conferenceId);
+    if (chairUser) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-upd-chair`,
+          userId: chairUser.id,
+          title: `Submission Updated: ${paperId}`,
+          message: `Author updated ${changed.join(', ')} for "${updated.title}" before the submission deadline.`,
+          link: `/chair/papers/${paperId}`,
+          read: false,
+          createdAt: now,
+          type: 'submission',
+          conferenceId: target.conferenceId,
+        },
+        ...prev,
+      ]);
+    }
+
+    recordEvent(
+      'UPDATE_SUBMISSION',
+      `Author ${currentUser?.email} updated ${paperId} (${changed.join(', ')})`,
+      'submission',
+      paperId,
+      target.conferenceId
+    );
+    addToast('Submission Updated', `Changes saved. Update window closes on ${updateWindow.deadline || 'the deadline'}.`, 'success');
+    return { success: true };
+  };
+
+  const withdrawPaper = (paperId: string) => {
+    const target = papers.find((p) => p.id === paperId);
+    if (!target) return;
+    setPapers((prev) => prev.filter((p) => p.id !== paperId));
+    const nextAssignments = assignmentsRef.current.filter((a) => a.paperId !== paperId);
+    assignmentsRef.current = nextAssignments;
+    setAssignments(nextAssignments);
+    recordEvent('WITHDRAW_PAPER', `Author withdrew submission ${paperId}: "${target.title}"`, 'submission', paperId);
+    addToast('Submission Withdrawn', `Paper ${paperId} removed from active submissions.`, 'info');
+  };
+
+  // Revise Paper
+  const revisePaper = (paperId: string, file: { name: string; size: number }, notes?: string) => {
+    const now = new Date().toISOString();
+    const targetPaper = papers.find((p) => p.id === paperId);
+
+    setPapers((prev) =>
+      prev.map((p) => {
+        if (p.id !== paperId) return p;
+        const maxExistingVersion = p.files.reduce((max, f) => Math.max(max, f.version || 1), 1);
+        const nextVersion = maxExistingVersion + 1;
+        const newFile = {
+          name: file.name,
+          size: file.size,
+          uploadedAt: now,
+          type: 'revision' as const,
+          version: nextVersion,
+        };
+        return {
+          ...p,
+          status: 'Under Review' as const,
+          updatedAt: now,
+          files: [...p.files, newFile],
+          reviewVersion: buildReviewVersion({ id: p.id, authors: p.authors, files: [...p.files, newFile] }, now),
+          versionHistory: [
+            ...p.versionHistory,
+            {
+              version: nextVersion,
+              status: 'Under Review' as const,
+              note: notes || 'Revised manuscript uploaded addressing reviewer feedback.',
+              timestamp: now,
+              fileName: file.name,
+            },
+          ],
+        };
+      })
+    );
+
+    const newNotifications: AppNotification[] = [];
+
+    // Notify Chair
+    const targetConf = targetPaper
+      ? conferences.find((c) => c.id === targetPaper.conferenceId) || activeConference
+      : activeConference;
+    const conferenceId = targetConf.id || undefined;
+    const chairUser = conferenceId ? findConferenceChair(conferenceId) : undefined;
+    if (chairUser) {
+      newNotifications.push({
+        id: `notif-${Date.now()}-rev-chair`,
+        userId: chairUser.id,
+        title: `Revised Manuscript Uploaded: ${paperId}`,
+        message: `Author submitted revised draft for ${paperId}. Paper status returned to Under Review.`,
+        link: `/chair/papers/${paperId}`,
+        read: false,
+        createdAt: now,
+        type: 'submission',
+        conferenceId,
+      });
+    }
+
+    // Notify Author
+    const authorUser =
+      (targetPaper && users.find((u) => u.id === targetPaper.authorId || u.email === targetPaper.authors[0]?.email)) ||
+      currentUser;
+    if (authorUser) {
+      newNotifications.push({
+        id: `notif-${Date.now()}-rev-author`,
+        userId: authorUser.id,
+        title: `Revision Submitted: ${paperId}`,
+        message: `Your revised manuscript (${file.name}) for ${paperId} was received. Status is now Under Review.`,
+        link: `/author/papers/${paperId}`,
+        read: false,
+        createdAt: now,
+        type: 'submission',
+        conferenceId,
+      });
+    }
+
+    if (newNotifications.length > 0) {
+      setNotifications((prev) => [...newNotifications, ...prev]);
+    }
+
+    recordEvent('REVISE_PAPER', `Author uploaded revision for ${paperId}`, 'submission', paperId);
+    addToast('Revision Submitted', 'Paper status returned to Under Review. Author and Chair notified.', 'success');
+  };
+
+  // Camera-Ready Upload
+  const uploadCameraReady = (paperId: string, file: { name: string; size: number }) => {
+    const now = new Date().toISOString();
+    const targetPaper = papers.find((p) => p.id === paperId);
+
+    setPapers((prev) =>
+      prev.map((p) => {
+        if (p.id !== paperId) return p;
+        const maxExistingVersion = p.files.reduce((max, f) => Math.max(max, f.version || 1), 1);
+        const nextVersion = maxExistingVersion + 1;
+        const newFile = {
+          name: file.name,
+          size: file.size,
+          uploadedAt: now,
+          type: 'camera-ready' as const,
+          version: nextVersion,
+        };
+        return {
+          ...p,
+          status: 'Camera Ready' as const,
+          updatedAt: now,
+          files: [...p.files, newFile],
+          versionHistory: [
+            ...p.versionHistory,
+            {
+              version: nextVersion,
+              status: 'Camera Ready' as const,
+              note: 'Final camera-ready publication files and copyright release verified.',
+              timestamp: now,
+              fileName: file.name,
+            },
+          ],
+        };
+      })
+    );
+
+    const newNotifications: AppNotification[] = [];
+    const targetConf = targetPaper
+      ? conferences.find((c) => c.id === targetPaper.conferenceId) || activeConference
+      : activeConference;
+    const conferenceId = targetConf.id || undefined;
+    const chairUser = conferenceId ? findConferenceChair(conferenceId) : undefined;
+    if (chairUser) {
+      newNotifications.push({
+        id: `notif-${Date.now()}-cam-chair`,
+        userId: chairUser.id,
+        title: `Camera-Ready Uploaded: ${paperId}`,
+        message: `Author finalized camera-ready PDF (${file.name}) for ${paperId}.`,
+        link: `/chair/papers/${paperId}`,
+        read: false,
+        createdAt: now,
+        type: 'submission',
+        conferenceId,
+      });
+    }
+
+    const authorUser =
+      (targetPaper && users.find((u) => u.id === targetPaper.authorId || u.email === targetPaper.authors[0]?.email)) ||
+      currentUser;
+    if (authorUser) {
+      newNotifications.push({
+        id: `notif-${Date.now()}-cam-author`,
+        userId: authorUser.id,
+        title: `Camera-Ready Confirmed: ${paperId}`,
+        message: `Your camera-ready manuscript (${file.name}) for ${paperId} was received. Status is now Camera Ready.`,
+        link: `/author/papers/${paperId}`,
+        read: false,
+        createdAt: now,
+        type: 'submission',
+        conferenceId,
+      });
+    }
+
+    if (newNotifications.length > 0) {
+      setNotifications((prev) => [...newNotifications, ...prev]);
+    }
+
+    recordEvent('CAMERA_READY', `Author uploaded camera-ready manuscript for ${paperId}`, 'submission', paperId);
+    addToast('Camera-Ready Uploaded', 'Manuscript finalized as Camera Ready. Author and Chair notified.', 'success');
+  };
+
+  // Reviewer Bidding
+  const saveBids = (
+    reviewerId: string,
+    newBids: { paperId: string; value: 'Want' | 'Maybe' | 'None' }[],
+    conferenceId?: string
+  ) => {
+    const now = new Date().toISOString();
+    setBids((prev) => {
+      const filtered = prev.filter((b) => {
+        if (b.reviewerId !== reviewerId) return true;
+        if (!conferenceId) return false;
+        const bidPaper = papers.find((p) => p.id === b.paperId);
+        return bidPaper ? bidPaper.conferenceId !== conferenceId : false;
+      });
+      const additions: Bid[] = newBids.map((nb, i) => ({
+        id: `bid-${reviewerId}-${nb.paperId}-${Date.now()}-${i}`,
+        reviewerId,
+        paperId: nb.paperId,
+        value: nb.value,
+        updatedAt: now,
+      }));
+      return [...filtered, ...additions];
+    });
+
+    recordEvent(
+      'SAVE_BIDS',
+      `Reviewer ${reviewerId} saved preferences across ${newBids.length} papers`,
+      'bidding',
+      undefined,
+      conferenceId
+    );
+    addToast('Bids Saved', 'Your preferences will inform paper assignment rankings.', 'success');
+  };
+
+  // Chair Paper Assignment
+  const assignReviewer = (paperId: string, reviewerId: string, conflictOverridden?: boolean, reason?: string): boolean => {
+    const rev = committee.find((c) => c.userId === reviewerId || c.id === reviewerId);
+    const paper = papers.find((p) => p.id === paperId);
+
+    if (!paper) return false;
+    if (!rev) {
+      addToast('Reviewer Not Found', `Reviewer ${reviewerId} is not on the program committee.`, 'error');
+      return false;
+    }
+
+    const currentAssignments = assignmentsRef.current;
+    const normalizedReviewerId = rev.userId || rev.id || reviewerId;
+    const reviewerIds = new Set(reviewerIdentityIds(rev));
+
+    const isDuplicate = currentAssignments.some(
+      (assignment) => assignment.paperId === paperId && reviewerIds.has(assignment.reviewerId)
+    );
+    if (isDuplicate) {
+      addToast('Duplicate Assignment', `${rev.name} is already assigned to ${paper.id}.`, 'error');
+      return false;
+    }
+
+    const paperAssignments = currentAssignments.filter((assignment) => assignment.paperId === paperId);
+    if (paperAssignments.length >= assignmentConstraints.reviewersPerPaper) {
+      addToast(
+        'Paper Quota Full',
+        `${paper.id} already has ${paperAssignments.length}/${assignmentConstraints.reviewersPerPaper} reviewers. This assignment would break the per-paper limit.`,
+        'error'
+      );
+      return false;
+    }
+
+    const paperConference = buildPaperConferenceMap(papers);
+    const currentLoad = getReviewerConferenceLoad(rev, currentAssignments, paperConference);
+    if (currentLoad >= assignmentConstraints.maxPapersPerReviewer) {
+      addToast(
+        'Reviewer Quota Full',
+        `${rev.name} already has ${currentLoad}/${assignmentConstraints.maxPapersPerReviewer} papers. This assignment would break the limit.`,
+        'error'
+      );
+      return false;
+    }
+
+    // Check conflict of interest
+    const hasConflict = rev.coiInstitutions.some((inst) => paper.coiList.includes(inst));
+    if (hasConflict && !conflictOverridden) {
+      addToast('Conflict Detected', `${rev.name} has an institutional COI with ${paper.id}. Override required.`, 'warning');
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const newAssignment: Assignment = {
+      id: `asgn-${Date.now()}`,
+      paperId,
+      reviewerId: normalizedReviewerId,
+      status: 'Assigned',
+      assignedBy: currentUser?.id || 'user-chair',
+      assignedAt: now,
+      conflictOverridden,
+      conflictReason: reason,
+    };
+
+    const nextAssignments = [...currentAssignments, newAssignment];
+    assignmentsRef.current = nextAssignments;
+    setAssignments(nextAssignments);
+
+    // Notify reviewer if they are a registered user
+    const targetUser = users.find(
+      (u) => u.id === normalizedReviewerId || u.id === reviewerId || u.email === rev.email
+    );
+    if (targetUser) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-asgn`,
+          userId: targetUser.id,
+          title: `New Assignment: ${paper.id}`,
+          message: `You have been assigned to review "${paper.title}".`,
+          link: `/reviewer/papers/${paper.id}/summary`,
+          read: false,
+          createdAt: now,
+          type: 'assignment',
+          conferenceId: paper.conferenceId,
+        },
+        ...prev,
+      ]);
+    }
+
+    recordEvent('ASSIGN_REVIEWER', `Assigned reviewer ${rev.name} to ${paperId}`, 'assignment', paperId, paper.conferenceId);
+    addToast('Reviewer Assigned', `${rev.name} assigned to ${paperId}.`, 'success');
+    return true;
+  };
+
+  const unassignReviewer = (assignmentId: string) => {
+    const currentAssignments = assignmentsRef.current;
+    const target = currentAssignments.find((a) => a.id === assignmentId);
+    if (!target) return;
+    const nextAssignments = currentAssignments.filter((a) => a.id !== assignmentId);
+    assignmentsRef.current = nextAssignments;
+    setAssignments(nextAssignments);
+    recordEvent('UNASSIGN_REVIEWER', `Removed assignment on ${target.paperId}`, 'assignment', target.paperId);
+    addToast('Assignment Removed', `Assignment for paper ${target.paperId} cancelled.`, 'info');
+  };
+
+  const updateAssignmentConstraints = (constraints: AssignmentConstraints) => {
+    setAssignmentConstraints(constraints);
+    recordEvent('UPDATE_CONSTRAINTS', `Updated assignment constraints (${constraints.reviewersPerPaper}/paper, max ${constraints.maxPapersPerReviewer}/reviewer)`, 'assignment');
+
+    const overloaded = getOverloadedReviewers(
+      committee,
+      assignmentsRef.current,
+      papers,
+      activeConferenceId,
+      constraints.maxPapersPerReviewer
+    );
+
+    if (overloaded.length > 0) {
+      const list = overloaded.map((reviewer) => `${reviewer.name} (${reviewer.load}/${reviewer.max})`).join(', ');
+      addToast(
+        'Constraints Saved — Workload Warning',
+        `No assignments were removed. Over the new ${constraints.maxPapersPerReviewer}-paper limit: ${list}.`,
+        'warning'
+      );
+      return;
+    }
+
+    addToast('Constraints Updated', `Set ${constraints.reviewersPerPaper} reviewers/paper and max ${constraints.maxPapersPerReviewer} papers/reviewer.`, 'success');
+  };
+
+  const autoAssignReviewers = (): { assignedCount: number; warnings: string[] } => {
+    const warnings: string[] = [];
+    const reviewersPerPaper = assignmentConstraints.reviewersPerPaper;
+    const maxPapersPerReviewer = assignmentConstraints.maxPapersPerReviewer;
+    const activeReviewers = committee.filter(
+      (member) => member.status === 'Active' && member.conferenceId === activeConferenceId
+    );
+
+    if (activeReviewers.length === 0) {
+      warnings.push('No active committee reviewers available for auto-assignment.');
+      return { assignedCount: 0, warnings };
+    }
+
+    const conferencePapers = papers.filter((paper) => paper.conferenceId === activeConferenceId);
+    const workingAssignments = [...assignmentsRef.current];
+    const paperConference = buildPaperConferenceMap(papers);
+    const paperCounts = new Map<string, number>();
+    const loadByMemberId = new Map<string, number>();
+
+    conferencePapers.forEach((paper) => {
+      paperCounts.set(paper.id, workingAssignments.filter((assignment) => assignment.paperId === paper.id).length);
+    });
+    activeReviewers.forEach((reviewer) => {
+      loadByMemberId.set(reviewer.id, getReviewerConferenceLoad(reviewer, workingAssignments, paperConference));
+    });
+
+    const newAssignments: Assignment[] = [];
+    const now = new Date().toISOString();
+
+    conferencePapers.forEach((paper) => {
+      let assignedToPaper = paperCounts.get(paper.id) || 0;
+      if (assignedToPaper >= reviewersPerPaper) return;
+
+      const candidates = activeReviewers
+        .filter(
+          (reviewer) =>
+            !workingAssignments.some(
+              (assignment) =>
+                assignment.paperId === paper.id && reviewerMatchesId(reviewer, assignment.reviewerId)
+            )
+        )
+        .filter((reviewer) => !reviewer.coiInstitutions.some((inst) => paper.coiList.includes(inst)))
+        .map((reviewer) => {
+          const revId = reviewer.userId || reviewer.id;
+          const userBid = bids.find((bid) => bid.reviewerId === revId && bid.paperId === paper.id);
+          const currentLoad = loadByMemberId.get(reviewer.id) || 0;
+          let score = 0;
+          if (userBid?.value === 'Want') score += 10;
+          if (userBid?.value === 'Maybe') score += 4;
+          if (reviewer.topics.includes(paper.track)) score += 5;
+          score -= currentLoad * 2;
+          return { reviewer, revId, score };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      for (const candidate of candidates) {
+        if (assignedToPaper >= reviewersPerPaper) break;
+        const currentLoad = loadByMemberId.get(candidate.reviewer.id) || 0;
+        if (currentLoad >= maxPapersPerReviewer) continue;
+
+        const newAssignment: Assignment = {
+          id: `asgn-auto-${Date.now()}-${newAssignments.length}`,
+          paperId: paper.id,
+          reviewerId: candidate.revId,
+          status: 'Assigned',
+          assignedBy: currentUser?.id || 'user-chair',
+          assignedAt: now,
+        };
+
+        workingAssignments.push(newAssignment);
+        newAssignments.push(newAssignment);
+        loadByMemberId.set(candidate.reviewer.id, currentLoad + 1);
+        assignedToPaper += 1;
+        paperCounts.set(paper.id, assignedToPaper);
+      }
+
+      if (assignedToPaper < reviewersPerPaper) {
+        const remaining = reviewersPerPaper - assignedToPaper;
+        const reason =
+          candidates.length === 0
+            ? 'no eligible reviewers remain (COI or already assigned)'
+            : `all eligible reviewers reached the ${maxPapersPerReviewer}-paper limit`;
+        warnings.push(
+          `${paper.id} could not be fully staffed (${assignedToPaper}/${reviewersPerPaper}); ${remaining} slot${
+            remaining === 1 ? '' : 's'
+          } short: ${reason}.`
+        );
+      }
+    });
+
+    if (newAssignments.length > 0) {
+      const nextAssignments = [...workingAssignments];
+      assignmentsRef.current = nextAssignments;
+      setAssignments(nextAssignments);
+
+      const newNotifications: AppNotification[] = [];
+      newAssignments.forEach((assignment, index) => {
+        const member = committee.find((candidate) => reviewerMatchesId(candidate, assignment.reviewerId));
+        const targetUser = users.find(
+          (user) => user.id === assignment.reviewerId || user.email === member?.email
+        );
+        const paper = papers.find((candidate) => candidate.id === assignment.paperId);
+        if (!targetUser) return;
+
+        newNotifications.push({
+          id: `notif-${Date.now()}-auto-${index}`,
+          userId: targetUser.id,
+          title: `New Assignment: ${assignment.paperId}`,
+          message: `You have been assigned to review "${paper?.title || assignment.paperId}".`,
+          link: `/reviewer/papers/${assignment.paperId}/summary`,
+          read: false,
+          createdAt: now,
+          type: 'assignment',
+          conferenceId: paper?.conferenceId || activeConferenceId,
+        });
+      });
+
+      if (newNotifications.length > 0) {
+        setNotifications((prev) => [...newNotifications, ...prev]);
+      }
+    }
+
+    recordEvent(
+      'AUTO_ASSIGN',
+      `Auto-assigned ${newAssignments.length} review slots respecting match scores, COI, and workload limits${warnings.length ? ` (${warnings.length} paper warnings)` : ''}`,
+      'assignment',
+      undefined,
+      activeConferenceId
+    );
+    return { assignedCount: newAssignments.length, warnings };
+  };
+
+  // Review Submission (with deadline lock after submission for E5-US2)
+  const saveReview = (reviewData: Omit<Review, 'id' | 'updatedAt'>): { success: boolean; error?: string } => {
+    const now = new Date().toISOString();
+    const existing = reviews.find((r) => r.paperId === reviewData.paperId && r.reviewerId === reviewData.reviewerId);
+    const reviewDeadline = activeConference.cfp?.deadlines.review || '2026-12-05';
+    const isPastReviewDeadline = new Date(simulatedCurrentDate) > new Date(reviewDeadline);
+
+    if (existing && !existing.isDraft && isPastReviewDeadline) {
+      const err = `Review deadline (${reviewDeadline}) has passed. Submitted evaluations can no longer be edited.`;
+      addToast('Review Locked', err, 'error');
+      return { success: false, error: err };
+    }
+
+    const reviewId = existing ? existing.id : `rev-${Date.now()}`;
+    const hash = existing?.receiptHash || `0x${Math.random().toString(16).substring(2, 10)}${Date.now().toString(16).substring(6)}`;
+
+    const record: Review = {
+      ...reviewData,
+      id: reviewId,
+      receiptHash: reviewData.isDraft ? undefined : hash,
+      submittedAt: reviewData.isDraft ? undefined : now,
+      updatedAt: now,
+      editHistory: existing
+        ? [...existing.editHistory, { timestamp: now, note: reviewData.isDraft ? 'Draft updated' : 'Review submitted' }]
+        : [{ timestamp: now, note: reviewData.isDraft ? 'Draft initialized' : 'Review submitted' }],
+    };
+
+    setReviews((prev) => {
+      const filtered = prev.filter((r) => r.id !== reviewId);
+      return [...filtered, record];
+    });
+
+    // Update assignment status
+    if (!reviewData.isDraft) {
+      const nextAssignments: Assignment[] = assignmentsRef.current.map((a) =>
+        a.paperId === reviewData.paperId && a.reviewerId === reviewData.reviewerId
+          ? { ...a, status: 'Completed' as const }
+          : a
+      );
+      assignmentsRef.current = nextAssignments;
+      setAssignments(nextAssignments);
+
+      // Check if this triggers a score divergence
+      const paperReviews = [...reviews.filter((r) => r.paperId === reviewData.paperId && r.id !== reviewId), record];
+      const scores = paperReviews.map((r) => r.overallScore);
+      const isDivergent = scores.length >= 2 && Math.max(...scores) - Math.min(...scores) >= 2;
+
+      // Notify the Chair of the paper's conference
+      const reviewedPaper = papers.find((p) => p.id === reviewData.paperId);
+      const reviewConferenceId = reviewedPaper?.conferenceId || activeConferenceId;
+      const chair = findConferenceChair(reviewConferenceId);
+      if (chair) {
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}-rev-done`,
+            userId: chair.id,
+            title: isDivergent ? `Review Disagreement: ${reviewData.paperId}` : `Review Filed: ${reviewData.paperId}`,
+            message: isDivergent
+              ? `Reviewer submitted rating ${reviewData.overallScore}/5 on ${reviewData.paperId}, causing score disagreement!`
+              : `Review submitted with score ${reviewData.overallScore}/5 for ${reviewData.paperId}.`,
+            link: `/chair/decisions`,
+            read: false,
+            createdAt: now,
+            type: 'review',
+            conferenceId: reviewConferenceId,
+          },
+          ...prev,
+        ]);
+      }
+
+      recordEvent(
+        'SUBMIT_REVIEW',
+        `Reviewer submitted evaluation for ${reviewData.paperId} (Score: ${reviewData.overallScore}/5, ${reviewData.recommendation})`,
+        'review',
+        reviewData.paperId,
+        reviewConferenceId
+      );
+      addToast('Review Submitted', `Receipt hash: ${hash}. Thank you for your service!`, 'success');
+    } else {
+      addToast('Draft Saved', 'Your evaluation draft has been saved locally.', 'info');
+    }
+    return { success: true };
+  };
+
+  // Chair CFP Configuration
+  const updateCFP = (conferenceId: string, cfp: CallForPapers): { success: boolean; error?: string } => {
+    // Validate chronological deadline ordering
+    const { submission, bidding, review, notification, cameraReady } = cfp.deadlines;
+    const dSub = new Date(submission).getTime();
+    const dBid = new Date(bidding).getTime();
+    const dRev = new Date(review).getTime();
+    const dNot = new Date(notification).getTime();
+    const dCam = new Date(cameraReady).getTime();
+
+    if (dSub >= dBid || dBid >= dRev || dRev >= dNot || dNot >= dCam) {
+      const err =
+        'Deadline consistency violation: Dates must be strictly sequential (Submission < Bidding < Review < Notification < Camera-Ready).';
+      addToast('Validation Failed', err, 'error');
+      return { success: false, error: err };
+    }
+
+    setConferences((prev) =>
+      prev.map((c) => (c.id === conferenceId ? { ...c, cfp: { ...cfp, published: true } } : c))
+    );
+
+    recordEvent('UPDATE_CFP', `Chair published updated Call for Papers for ${conferenceId}`, 'submission');
+    addToast('CFP Published', 'Updated tracks, deadlines, and submission rules published to Author portal.', 'success');
+    return { success: true };
+  };
+
+  const updateReviewFormConfig = (config: ReviewFormConfig) => {
+    setReviewFormConfig(config);
+    recordEvent('UPDATE_REVIEW_FORM', `Updated review criteria schema (${config.criteria.length} criteria, ${config.model})`, 'review');
+    addToast('Review Form Saved', `Reviewers will now see this customized form structure (${config.model}).`, 'success');
+  };
+
+  // Chair Decision Recording
+  const recordDecision = (paperId: string, recommendation: 'Accept' | 'Reject' | 'Revision', notes?: string) => {
+    const now = new Date().toISOString();
+    const targetStatus = recommendation === 'Accept' ? 'Accepted' : recommendation === 'Reject' ? 'Rejected' : 'Revision Required';
+
+    const paper = papers.find((p) => p.id === paperId);
+    if (!paper) return;
+
+    setPapers((prev) =>
+      prev.map((p) => {
+        if (p.id !== paperId) return p;
+        return {
+          ...p,
+          status: targetStatus,
+          updatedAt: now,
+          decision: {
+            recommendation,
+            chairNotes: notes || `Official committee decision: ${recommendation}.`,
+            releasedAt: now,
+            publishedToAuthor: true,
+          },
+          versionHistory: [
+            ...p.versionHistory,
+            {
+              version: p.files.length,
+              status: targetStatus,
+              note: `Chair finalized decision: ${recommendation}. Notification sent to author.`,
+              timestamp: now,
+              fileName: p.files[p.files.length - 1]?.name || 'manuscript.pdf',
+            },
+          ],
+        };
+      })
+    );
+
+    // Notify author
+    const authorUser = users.find((u) => u.id === paper.authorId || u.email === paper.authors[0]?.email);
+    if (authorUser) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-dec`,
+          userId: authorUser.id,
+          title: `Decision Released: ${paperId} (${recommendation})`,
+          message: `Your paper "${paper.title}" has received a decision of ${recommendation}.`,
+          link: `/author/papers/${paperId}`,
+          read: false,
+          createdAt: now,
+          type: 'decision',
+          conferenceId: paper.conferenceId,
+        },
+        ...prev,
+      ]);
+
+      // Dispatched email
+      setEmails((prev) => [
+        {
+          id: `mail-${Date.now()}`,
+          to: authorUser.email,
+          subject: `AICMS Decision: ${paperId} - ${recommendation}`,
+          body: `Dear ${authorUser.name},\n\nWe have completed review evaluations for your paper "${paper.title}". The program committee has reached a decision of: ${recommendation.toUpperCase()}.\n\nChair notes:\n${notes || 'See portal for full reviewer evaluations.'}\n\nPlease log in to review feedback.`,
+          actionUrl: `#/author/papers/${paperId}`,
+          actionText: 'View Evaluation & Feedback',
+          sentAt: now,
+          type: 'decision',
+          conferenceId: paper.conferenceId,
+        },
+        ...prev,
+      ]);
+    }
+
+    recordEvent('RECORD_DECISION', `Chair recorded final decision ${recommendation} for paper ${paperId}`, 'decision', paperId, paper.conferenceId);
+    addToast('Decision Finalized', `Paper ${paperId} set to ${targetStatus}. Author notified via portal and outbox email.`, 'success');
+  };
+
+  const requestReviewClarification = (paperId: string, message: string) => {
+    const now = new Date().toISOString();
+    const clarificationPaper = papers.find((p) => p.id === paperId);
+    const clarificationConferenceId = clarificationPaper?.conferenceId || activeConferenceId;
+    const paperAssignments = assignments.filter((a) => a.paperId === paperId);
+    paperAssignments.forEach((asgn) => {
+      const member = committee.find((c) => c.userId === asgn.reviewerId || c.id === asgn.reviewerId);
+      const targetUser = users.find((u) => u.id === asgn.reviewerId || u.email === member?.email);
+      if (targetUser) {
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}-clar-${targetUser.id}`,
+            userId: targetUser.id,
+            title: `Chair Clarification Requested: ${paperId}`,
+            message,
+            link: `/reviewer/papers/${paperId}/review`,
+            read: false,
+            createdAt: now,
+            type: 'review',
+            conferenceId: clarificationConferenceId,
+          },
+          ...prev,
+        ]);
+      }
+      if (member?.email) {
+        setEmails((prev) => [
+          {
+            id: `mail-${Date.now()}-clar-${member.id}`,
+            to: member.email,
+            subject: `[${activeConference.acronym}] Clarification Request for Paper ${paperId}`,
+            body: `Dear ${member.name},\n\nThe Program Chair has requested clarification regarding score divergence on manuscript ${paperId}:\n\n"${message}"\n\nPlease review your evaluation comments or join committee discussion.`,
+            actionUrl: `#/reviewer/papers/${paperId}/review`,
+            actionText: 'Open Evaluation',
+            sentAt: now,
+            type: 'reminder',
+            conferenceId: clarificationConferenceId,
+          },
+          ...prev,
+        ]);
+      }
+    });
+    recordEvent('REQUEST_CLARIFICATION', `Chair dispatched clarification request to reviewers of ${paperId}`, 'decision', paperId, clarificationConferenceId);
+    addToast('Clarification Dispatched', `Reviewers for ${paperId} notified via portal and email outbox.`, 'success');
+  };
+
+  const referToAreaChair = (paperId: string, areaChairName: string, note: string) => {
+    const now = new Date().toISOString();
+    const referredPaper = papers.find((p) => p.id === paperId);
+    const referredConferenceId = referredPaper?.conferenceId || activeConferenceId;
+    const chairUser = findConferenceChair(referredConferenceId);
+    if (chairUser) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-sac`,
+          userId: chairUser.id,
+          title: `Escalated to Senior Area Chair: ${paperId}`,
+          message: `Assigned to ${areaChairName} for meta-review arbitration. Note: ${note}`,
+          link: '/chair/decisions',
+          read: false,
+          createdAt: now,
+          type: 'decision',
+          conferenceId: referredConferenceId,
+        },
+        ...prev,
+      ]);
+    }
+    setEmails((prev) => [
+      {
+        id: `mail-${Date.now()}-sac`,
+        to: 'sac-committee@aicms.org',
+        subject: `[${activeConference.acronym}] Meta-Review Arbitration Request: ${paperId}`,
+        body: `Dear ${areaChairName},\n\nManuscript ${paperId} has been referred for Senior Area Chair tie-break arbitration due to reviewer disagreement.\n\nChair Note:\n${note}`,
+        actionUrl: '#/chair/decisions',
+        actionText: 'Open Decision Desk',
+        sentAt: now,
+        type: 'decision',
+        conferenceId: referredConferenceId,
+      },
+      ...prev,
+    ]);
+    recordEvent('REFER_AREA_CHAIR', `Referred ${paperId} to ${areaChairName} for arbitration`, 'decision', paperId, referredConferenceId);
+    addToast('Referred to Area Chair', `${paperId} assigned to ${areaChairName} for tie-breaking arbitration.`, 'info');
+  };
+
+  const saveShortlist = (paperIds: string[]) => {
+    setPapers((prev) =>
+      prev.map((p) => {
+        const idx = paperIds.indexOf(p.id);
+        if (idx >= 0) {
+          return { ...p, shortlisted: true, shortlistRank: idx + 1 };
+        }
+        return { ...p, shortlisted: false, shortlistRank: undefined };
+      })
+    );
+    recordEvent('SAVE_SHORTLIST', `Chair saved editable shortlist (${paperIds.length} papers)`, 'decision', undefined, activeConferenceId);
+    addToast('Shortlist Saved', `${paperIds.length} paper(s) pinned to official decision shortlist.`, 'success');
+  };
+
+  // Conference Creation (any non-Admin user; holds no Chair role until approved)
+  const createConference = (
+    confData: Omit<Conference, 'id' | 'chairId' | 'status' | 'requesterId'>
+  ): Conference | null => {
+    const requester = currentUser;
+    if (!requester || requester.roles.includes('Admin')) {
+      addToast('Not Available', 'Administrators cannot create conference proposals.', 'error');
+      return null;
+    }
+    const newId = `conf-${confData.acronym.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-4)}`;
+    const now = new Date().toISOString();
+
+    const newConf: Conference = {
+      ...confData,
+      id: newId,
+      requesterId: requester.id,
+      chairId: undefined,
+      chairName: undefined,
+      chairEmail: undefined,
+      status: 'Pending Approval',
+      submittedAt: now,
+      cfp: confData.cfp
+        ? { ...confData.cfp, conferenceId: newId }
+        : {
+            conferenceId: newId,
+            tracks: ['Artificial Intelligence', 'Software Engineering', 'Security & Networks'],
+            deadlines: {
+              submission: '2026-12-01',
+              bidding: '2026-12-07',
+              review: '2026-12-18',
+              notification: '2026-12-28',
+              cameraReady: '2027-01-10',
+            },
+            rules: {
+              allowedFileTypes: ['application/pdf'],
+              maxFileSizeBytes: 15 * 1024 * 1024,
+              maxAuthors: 6,
+              paperTypes: ['Full Paper', 'Short Paper'],
+              formattingInstructions: 'IEEE 2-column formatting.',
+            },
+            guidelines: 'Double-blind peer review.',
+            published: false,
+          },
+    };
+
+    setConferences((prev) => [newConf, ...prev]);
+    // No active conference change and no membership/role grant: the creator is
+    // not Chair while the proposal is Pending Approval.
+
+    // Notify System Administrator
+    const admin = users.find((u) => u.roles.includes('Admin'));
+    if (admin) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-conf-pending`,
+          userId: admin.id,
+          title: 'New Conference Awaiting Administrator Approval',
+          message: `${newConf.name} (${newConf.acronym}) has been submitted by ${requester.name} and requires verification.`,
+          link: '/admin/conferences',
+          read: false,
+          createdAt: now,
+          type: 'system',
+          conferenceId: newId,
+        },
+        ...prev,
+      ]);
+    }
+
+    // Email to Admin in Mock Outbox
+    setEmails((prev) => [
+      {
+        id: `mail-${Date.now()}-conf-adm`,
+        to: 'admin@aicms.org',
+        subject: `[AICMS] New Conference Proposal Submitted: ${newConf.acronym}`,
+        body: `Dear Administrator,\n\nA new conference proposal has been submitted by ${requester.name} (${requester.email}):\n\nConference: ${newConf.name} (${newConf.acronym})\nVenue: ${newConf.venue}\nDates: ${newConf.dates}\nWebsite: ${newConf.website}\n\nPlease review and approve this conference proposal in the Admin Conference Approvals portal.`,
+        actionUrl: '#/admin/conferences',
+        actionText: 'Review Conference Proposal',
+        sentAt: now,
+        type: 'system',
+        conferenceId: newId,
+      },
+      ...prev,
+    ]);
+
+    recordEvent(
+      'CREATE_CONFERENCE_PENDING',
+      `Conference proposal ${newConf.name} (${newConf.acronym}) submitted for Admin Approval`,
+      'submission',
+      newId,
+      newId
+    );
+    addToast(
+      'Conference Proposal Submitted',
+      `${newConf.acronym} has been created and is awaiting Administrator approval.`,
+      'info'
+    );
+    return newConf;
+  };
+
+  // Reviewer Invitation
+  const inviteReviewer = (email: string, name?: string): { token: string } => {
+    if (!activeConferenceId) {
+      addToast('Conference Required', 'Select a conference before inviting reviewers.', 'error');
+      return { token: '' };
+    }
+    const token = `tok-${email.split('@')[0]}-${Date.now().toString(36)}`;
+    const now = new Date().toISOString();
+    const conferenceId = activeConferenceId;
+
+    const newInv: ReviewerInvitation = {
+      id: `inv-${Date.now()}`,
+      token,
+      email,
+      name: name || email.split('@')[0],
+      conferenceId,
+      status: 'Pending',
+      invitedBy: currentUser?.id || 'user-chair',
+      invitedAt: now,
+    };
+
+    setInvitations((prev) => [newInv, ...prev]);
+
+    // Record an Invited membership only when the invitee has an account and no
+    // Active membership in this conference yet.
+    const invitee = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+    if (invitee) {
+      setMemberships((prev) => {
+        const existing = prev.find(
+          (m) => m.userId === invitee.id && m.conferenceId === conferenceId
+        );
+        if (existing) {
+          if (existing.status === 'Active') return prev;
+          return prev.map((m) =>
+            m.id === existing.id
+              ? {
+                  ...m,
+                  status: 'Invited' as MembershipStatus,
+                  roles: m.roles.includes('Reviewer')
+                    ? m.roles
+                    : ([...m.roles, 'Reviewer'] as ConferenceRole[]),
+                }
+              : m
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `mem-${invitee.id}-${conferenceId}`,
+            userId: invitee.id,
+            conferenceId,
+            roles: ['Reviewer'] as ConferenceRole[],
+            status: 'Invited' as MembershipStatus,
+            createdAt: now,
+          },
+        ];
+      });
+    }
+
+    // Also add to committee list as Invited
+    const committeeEntry: CommitteeMember = {
+      id: `com-${Date.now()}`,
+      name: name || email.split('@')[0],
+      email,
+      affiliation: 'Invited Expert',
+      conferenceId,
+      role: 'Reviewer',
+      status: 'Invited',
+      assignedCount: 0,
+      completedReviews: 0,
+      topics: ['Artificial Intelligence & Machine Learning'],
+      coiInstitutions: [],
+    };
+    setCommittee((prev) => [committeeEntry, ...prev]);
+
+    // Generate outbox email with working invitation link
+    const mail: OutboxEmail = {
+      id: `mail-${Date.now()}`,
+      to: email,
+      subject: `Invitation to Program Committee — ${activeConference.name}`,
+      body: `Dear ${name || 'Colleague'},\n\nYou have been cordially invited by Conference Chair ${currentUser?.name || 'the Conference Chair'} to join the Program Committee for ${activeConference.name} (${activeConference.acronym}).\n\nPlease use the link below to accept or decline this invitation.`,
+      actionUrl: `#/invite/${token}`,
+      actionText: 'Review Invitation Details',
+      sentAt: now,
+      type: 'invitation',
+      conferenceId,
+    };
+    setEmails((prev) => [mail, ...prev]);
+
+    recordEvent(
+      'INVITE_REVIEWER',
+      `Dispatched invitation token ${token} to ${email}`,
+      'assignment',
+      undefined,
+      conferenceId
+    );
+    addToast(
+      'Invitation Sent',
+      `Invitation link generated and dispatched to ${email} (viewable in Outbox).`,
+      'success'
+    );
+
+    return { token };
+  };
+
+  const respondToInvitation = (token: string, status: 'Accepted' | 'Declined', reason?: string) => {
+    const now = new Date().toISOString();
+    const inv = invitations.find((i) => i.token === token);
+    if (!inv) return;
+    const conferenceId = inv.conferenceId || activeConferenceId;
+    if (!conferenceId) return;
+
+    setInvitations((prev) =>
+      prev.map((i) =>
+        i.token === token
+          ? {
+              ...i,
+              status: status === 'Accepted' ? 'Accepted' : 'Declined',
+              declineReason: reason,
+              respondedAt: now,
+            }
+          : i
+      )
+    );
+
+    // Update the committee member for this conference (not other conferences).
+    setCommittee((prev) => {
+      let matched = false;
+      const updated = prev.map((c) => {
+        if (
+          c.email.toLowerCase() === inv.email.toLowerCase() &&
+          c.conferenceId === conferenceId
+        ) {
+          matched = true;
+          return {
+            ...c,
+            userId: c.userId,
+            status: status === 'Accepted' ? ('Active' as const) : ('Declined' as const),
+          };
+        }
+        return c;
+      });
+      if (!matched && status === 'Accepted') {
+        return [
+          ...prev,
+          {
+            id: `com-${Date.now()}`,
+            name: inv.name || inv.email.split('@')[0],
+            email: inv.email,
+            affiliation: 'Verified Institution',
+            conferenceId,
+            role: 'Reviewer' as const,
+            status: 'Active' as const,
+            assignedCount: 0,
+            completedReviews: 0,
+            topics: ['Artificial Intelligence & Machine Learning'],
+            coiInstitutions: [],
+          },
+        ];
+      }
+      return updated;
+    });
+
+    const existingUser = users.find((u) => u.email.toLowerCase() === inv.email.toLowerCase());
+
+    if (status === 'Accepted') {
+      if (existingUser) {
+        // R5: existing login is reused; only Reviewer is granted for this conference.
+        addRoleToMembership(existingUser.id, conferenceId, 'Reviewer');
+        // Link the committee row to the existing account.
+        setCommittee((prev) =>
+          prev.map((c) =>
+            c.email.toLowerCase() === inv.email.toLowerCase() && c.conferenceId === conferenceId
+              ? { ...c, userId: existingUser.id }
+              : c
+          )
+        );
+      } else {
+        // R5: new invitee gets an account with Author default + Reviewer membership.
+        const newUser: User = {
+          id: `user-${Date.now()}`,
+          name: inv.name || inv.email.split('@')[0],
+          email: inv.email,
+          password: 'password',
+          roles: [],
+          activeRole: 'Author',
+          affiliation: 'Verified Institution',
+          country: 'United Kingdom',
+          interests: ['Artificial Intelligence & Machine Learning', 'Distributed & Cloud Systems'],
+          emailVerified: true,
+        };
+        setUsers((prev) => [...prev, newUser]);
+        setCommittee((prev) =>
+          prev.map((c) =>
+            c.email.toLowerCase() === inv.email.toLowerCase() && c.conferenceId === conferenceId
+              ? { ...c, userId: newUser.id }
+              : c
+          )
+        );
+        addRoleToMembership(newUser.id, conferenceId, 'Author');
+        addRoleToMembership(newUser.id, conferenceId, 'Reviewer');
+      }
+    } else if (existingUser) {
+      setMemberships((prev) => {
+        const existing = prev.find(
+          (m) => m.userId === existingUser.id && m.conferenceId === conferenceId
+        );
+        if (!existing) {
+          return [
+            ...prev,
+            {
+              id: `mem-${existingUser.id}-${conferenceId}`,
+              userId: existingUser.id,
+              conferenceId,
+              roles: ['Reviewer'] as ConferenceRole[],
+              status: 'Declined' as MembershipStatus,
+              createdAt: now,
+            },
+          ];
+        }
+        // Never downgrade an existing Active membership (e.g. Author) on decline.
+        if (existing.status === 'Active') return prev;
+        return prev.map((m) =>
+          m.id === existing.id ? { ...m, status: 'Declined' as MembershipStatus } : m
+        );
+      });
+    }
+
+    // Notify the Chair of the invitation's conference.
+    const chair = findConferenceChair(conferenceId);
+    if (chair) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-resp`,
+          userId: chair.id,
+          title: `Reviewer Invitation ${status}`,
+          message:
+            status === 'Accepted'
+              ? `${inv.email} accepted invitation and joined as an Active Reviewer on the committee.`
+              : `${inv.email} declined invitation. Reason: ${reason || 'Unspecified'}`,
+          link: '/chair/committee',
+          read: false,
+          createdAt: now,
+          type: 'invitation',
+          conferenceId,
+        },
+        ...prev,
+      ]);
+    }
+
+    recordEvent(
+      status === 'Accepted' ? 'ACCEPT_INVITATION' : 'DECLINE_INVITATION',
+      `Reviewer ${inv.email} responded: ${status} (Active)`,
+      'approval',
+      undefined,
+      conferenceId
+    );
+    if (status === 'Accepted') {
+      addToast('Reviewer Role Activated', `${inv.email} is now an Active Reviewer.`, 'success');
+    }
+  };
+
+  // Conference Admin Approvals
+  const adminApproveConference = (conferenceId: string) => {
+    const conf = conferences.find((c) => c.id === conferenceId);
+    if (!conf) return;
+    const now = new Date().toISOString();
+    const requesterId = conf.requesterId || conf.chairId;
+    const requester = users.find((u) => u.id === requesterId);
+
+    setConferences((prev) =>
+      prev.map((c) =>
+        c.id === conf.id
+          ? {
+              ...c,
+              status: 'Active' as const,
+              approvedAt: now,
+              requesterId,
+              chairId: requesterId,
+              chairName: requester?.name || c.chairName,
+              chairEmail: requester?.email || c.chairEmail,
+            }
+          : c
+      )
+    );
+
+    // R6: approval grants Chair membership for this conference only.
+    if (requesterId) {
+      addRoleToMembership(requesterId, conf.id, 'Chair');
+    }
+
+    // Notify requester
+    if (requesterId) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-conf-appr`,
+          userId: requesterId,
+          title: `Conference Approved: ${conf.acronym}`,
+          message: `Congratulations! Your conference "${conf.name}" has been approved by the Administrator. The Chair role for this conference is now available in your workspace.`,
+          link: '/requests',
+          read: false,
+          createdAt: now,
+          type: 'system',
+          conferenceId: conf.id,
+        },
+        ...prev,
+      ]);
+    }
+
+    // Send email to requester
+    setEmails((prev) => [
+      {
+        id: `mail-${Date.now()}-conf-approved`,
+        to: requester?.email || conf.contactEmail || 'chair@university.edu',
+        subject: `[AICMS] Conference Approved: ${conf.name} (${conf.acronym})`,
+        body: `Dear ${requester?.name || 'Conference Organizer'},\n\nWe are pleased to inform you that your conference "${conf.name}" (${conf.acronym}) has been verified and APPROVED by the System Administrator.\n\nYou now hold the Conference Chair role for ${conf.acronym}. Switch to the Chair workspace, select ${conf.acronym}, and you can publish your Call for Papers, invite program committee members, and begin receiving author submissions.`,
+        actionUrl: '#/requests',
+        actionText: 'View Conference Request Status',
+        sentAt: now,
+        type: 'system',
+        conferenceId: conf.id,
+      },
+      ...prev,
+    ]);
+
+    recordEvent(
+      'ADMIN_APPROVE_CONFERENCE',
+      `Administrator approved conference ${conf.name} (${conf.acronym}) and granted Chair to the requester`,
+      'approval',
+      conf.id,
+      conf.id
+    );
+    addToast('Conference Approved', `${conf.acronym} has been approved and is now active.`, 'success');
+  };
+
+  const adminRejectConference = (conferenceId: string, reason: string) => {
+    const conf = conferences.find((c) => c.id === conferenceId);
+    if (!conf) return;
+    const now = new Date().toISOString();
+    const requesterId = conf.requesterId || conf.chairId;
+    const requester = users.find((u) => u.id === requesterId);
+
+    setConferences((prev) =>
+      prev.map((c) =>
+        c.id === conf.id ? { ...c, status: 'Rejected' as const, rejectionReason: reason } : c
+      )
+    );
+
+    // R6: rejection notifies the requester with the reason and grants no membership.
+    if (requesterId) {
+      setNotifications((prev) => [
+        {
+          id: `notif-${Date.now()}-conf-rej`,
+          userId: requesterId,
+          title: `Conference Proposal Declined: ${conf.acronym}`,
+          message: `Your conference proposal was declined by Administrator. Reason: ${reason}`,
+          link: '/requests',
+          read: false,
+          createdAt: now,
+          type: 'system',
+          conferenceId: conf.id,
+        },
+        ...prev,
+      ]);
+    }
+
+    // Send email to requester
+    setEmails((prev) => [
+      {
+        id: `mail-${Date.now()}-conf-rejected`,
+        to: requester?.email || conf.contactEmail || 'chair@university.edu',
+        subject: `[AICMS] Notice regarding Conference Proposal: ${conf.acronym}`,
+        body: `Dear ${requester?.name || 'Organizer'},\n\nYour conference proposal for "${conf.name}" (${conf.acronym}) was reviewed and declined by the System Administrator.\n\nReason:\n${reason}\n\nNo Chair role was granted for this proposal. You may contact the administrator or submit an amended proposal.`,
+        actionUrl: '#/requests',
+        actionText: 'View Request Status',
+        sentAt: now,
+        type: 'system',
+        conferenceId: conf.id,
+      },
+      ...prev,
+    ]);
+
+    recordEvent(
+      'ADMIN_REJECT_CONFERENCE',
+      `Administrator rejected conference ${conf.acronym}. Reason: ${reason}`,
+      'approval',
+      conf.id,
+      conf.id
+    );
+    addToast('Conference Rejected', `Proposal for ${conf.acronym} has been rejected.`, 'warning');
+  };
+
+  // Programme Scheduling & Clashes
+  const saveProgramme = (sessions: SessionItem[], isPublished: boolean): { success: boolean; clashes: string[] } => {
+    const clashes: string[] = [];
+
+    // Validate time ranges
+    sessions.forEach((s) => {
+      if (s.startTime >= s.endTime) {
+        clashes.push(`Invalid time range on "${s.title}": Start time (${s.startTime}) must precede end time (${s.endTime}).`);
+      }
+    });
+
+    // Check for author or room clashes across overlapping sessions
+    for (let i = 0; i < sessions.length; i++) {
+      for (let j = i + 1; j < sessions.length; j++) {
+        const s1 = sessions[i];
+        const s2 = sessions[j];
+        const overlaps = s1.day === s2.day && s1.startTime < s2.endTime && s2.startTime < s1.endTime;
+        if (overlaps) {
+          if (s1.room === s2.room) {
+            clashes.push(`Room collision: Both "${s1.title}" and "${s2.title}" use ${s1.room} during overlapping hours (${s1.startTime}–${s1.endTime}).`);
+          }
+          // Check author overlap
+          const s1Authors = s1.paperIds.flatMap((pid) => papers.find((p) => p.id === pid)?.authors.map((a) => a.name) || []);
+          const s2Authors = s2.paperIds.flatMap((pid) => papers.find((p) => p.id === pid)?.authors.map((a) => a.name) || []);
+          const common = Array.from(new Set(s1Authors.filter((name) => s2Authors.includes(name))));
+          if (common.length > 0) {
+            clashes.push(`Author schedule conflict: ${common.join(', ')} has papers scheduled simultaneously in parallel sessions.`);
+          }
+        }
+      }
+    }
+
+    if (clashes.length > 0 && isPublished) {
+      addToast('Publish Blocked', 'Cannot publish programme while schedule clashes or invalid slot times exist.', 'error');
+      return { success: false, clashes };
+    }
+
+    const now = new Date().toISOString();
+    setProgramme({
+      conferenceId: activeConferenceId,
+      isPublished,
+      publishedAt: isPublished ? now : undefined,
+      sessions,
+    });
+
+    if (isPublished) {
+      // Notify authors holding an Active Author membership in this conference.
+      const authorIds = new Set(
+        memberships
+          .filter(
+            (m) =>
+              m.conferenceId === activeConferenceId &&
+              m.status === 'Active' &&
+              m.roles.includes('Author')
+          )
+          .map((m) => m.userId)
+      );
+      users
+        .filter((u) => authorIds.has(u.id))
+        .forEach((author) => {
+          setNotifications((prev) => [
+            {
+              id: `notif-${Date.now()}-${author.id}`,
+              userId: author.id,
+              title: 'Conference Programme Published!',
+              message: `Official session schedules for ${activeConference.acronym} are now live.`,
+              link: '/author/programme',
+              read: false,
+              createdAt: now,
+              type: 'system',
+              conferenceId: activeConferenceId,
+            },
+            ...prev,
+          ]);
+        });
+    }
+
+    recordEvent(
+      'SAVE_PROGRAMME',
+      `Programme updated (${sessions.length} sessions, Published: ${isPublished})`,
+      'decision',
+      undefined,
+      activeConferenceId
+    );
+    addToast(isPublished ? 'Programme Published' : 'Draft Saved', 'Session structure updated successfully.', 'success');
+    return { success: true, clashes: [] };
+  };
+
+  // Announcements
+  const sendAnnouncement = (title: string, content: string, targetAudience: 'All' | 'Authors' | 'Reviewers' | 'Committee') => {
+    const now = new Date().toISOString();
+    const newAnn: Announcement = {
+      id: `ann-${Date.now()}`,
+      conferenceId: activeConferenceId,
+      title,
+      content,
+      targetAudience,
+      sentBy: currentUser?.name || 'Conference Chair',
+      sentAt: now,
+    };
+
+    setAnnouncements((prev) => [newAnn, ...prev]);
+
+    // Notify members of this conference matching the target audience.
+    const confMemberships = memberships.filter(
+      (m) => m.conferenceId === activeConferenceId && m.status === 'Active'
+    );
+    users.forEach((u) => {
+      const membership = confMemberships.find((m) => m.userId === u.id);
+      const match =
+        !!membership &&
+        (targetAudience === 'All' ||
+          (targetAudience === 'Authors' && membership.roles.includes('Author')) ||
+          (targetAudience === 'Reviewers' && membership.roles.includes('Reviewer')) ||
+          (targetAudience === 'Committee' &&
+            (membership.roles.includes('Chair') || membership.roles.includes('Reviewer'))));
+
+      if (match) {
+        const audienceRole = membership.roles.includes('Chair')
+          ? 'chair'
+          : targetAudience === 'Reviewers' || targetAudience === 'Committee'
+          ? 'reviewer'
+          : 'author';
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}-${u.id}`,
+            userId: u.id,
+            title: `Announcement: ${title}`,
+            message: content.substring(0, 90) + '...',
+            link: `/${audienceRole}/notifications`,
+            read: false,
+            createdAt: now,
+            type: 'system',
+            conferenceId: activeConferenceId,
+          },
+          ...prev,
+        ]);
+
+        setEmails((prev) => [
+          {
+            id: `mail-${Date.now()}-${u.id}`,
+            to: u.email,
+            subject: `[${activeConference.acronym}] ${title}`,
+            body: `Dear ${u.name},\n\n${content}\n\nOrganizing Committee, ${activeConference.name}`,
+            sentAt: now,
+            type: 'reminder',
+            conferenceId: activeConferenceId,
+          },
+          ...prev,
+        ]);
+      }
+    });
+
+    recordEvent(
+      'SEND_ANNOUNCEMENT',
+      `Chair broadcasted announcement: "${title}" to ${targetAudience}`,
+      'submission',
+      undefined,
+      activeConferenceId
+    );
+    addToast('Announcement Broadcasted', `Delivered to notifications and mock email outbox.`, 'success');
+  };
+
+  const markNotificationRead = (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  };
+
+  const markAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    addToast('Notifications Cleared', 'All notifications marked as read.', 'info');
+  };
+
+  const setSimulatedDate = (date: string) => {
+    setSimulatedDateState(date);
+    addToast('System Date Adjusted', `Simulated current date set to ${date}`, 'info');
+  };
+
+  const resetDemoData = () => {
+    localStorage.removeItem(STORAGE_KEY);
+    setUsers(SEED_USERS);
+    setMemberships(SEED_MEMBERSHIPS);
+    setLastConferenceByRoleByUser({});
+    setCurrentUser(SEED_USERS[0]);
+    setActiveConferenceIdState('conf-sample-2026');
+    setConferences(SEED_CONFERENCES);
+    setPapers(SEED_PAPERS);
+    setReviewFormConfig(SEED_REVIEW_FORM_CONFIG);
+    setBids(SEED_BIDS);
+    assignmentsRef.current = SEED_ASSIGNMENTS;
+    setAssignments(SEED_ASSIGNMENTS);
+    setAssignmentConstraints({ reviewersPerPaper: 2, maxPapersPerReviewer: 5 });
+    setReviews(SEED_REVIEWS);
+    setInvitations(SEED_INVITATIONS);
+    setCoAuthorInvitations([]);
+    setCommittee(SEED_REVIEWERS);
+    setProgramme(SEED_PROGRAMME);
+    setAnnouncements(SEED_ANNOUNCEMENTS);
+    setNotifications(SEED_NOTIFICATIONS);
+    setEmails(SEED_EMAILS);
+    setAuditLogs(SEED_AUDIT_LOGS);
+    setActivityFeed(SEED_ACTIVITY_FEED);
+    setSimulatedDateState('2026-11-09');
+    addToast('Demo Data Reset', 'All records restored to pristine seed state.', 'success');
+  };
+
+  const simulateTimeout = () => {
+    logout();
+    window.location.hash = '#/session-ended';
+  };
+
+  return (
+    <AppContext.Provider
+      value={{
+        users,
+        currentUser,
+        activeConferenceId,
+        memberships,
+        availableRoles,
+        roleConferences,
+        lastConferenceByRole,
+        conferences,
+        papers,
+        reviewFormConfig,
+        bids,
+        assignments,
+        assignmentConstraints,
+        reviews,
+        invitations,
+        coAuthorInvitations,
+        committee,
+        programme,
+        announcements,
+        notifications,
+        emails,
+        auditLogs,
+        activityFeed,
+        simulatedCurrentDate,
+        toasts,
+        activeConference,
+        userNotifications,
+        unreadNotificationCount,
+        getMemberships,
+        getConferencesForRole,
+        addRoleToMembership,
+        getNotificationsForWorkspace,
+        login,
+        verify2FA,
+        demoLogin,
+        logout,
+        switchRole,
+        registerUser,
+        verifyEmailToken,
+        resetPassword,
+        changePassword,
+        updateUserProfile,
+        toggle2FA,
+        setActiveConferenceId,
+        submitPaper,
+        withdrawPaper,
+        getSubmissionUpdateWindow,
+        updateSubmission,
+        revisePaper,
+        uploadCameraReady,
+        saveBids,
+        assignReviewer,
+        unassignReviewer,
+        updateAssignmentConstraints,
+        autoAssignReviewers,
+        saveReview,
+        updateCFP,
+        updateReviewFormConfig,
+        recordDecision,
+        requestReviewClarification,
+        referToAreaChair,
+        saveShortlist,
+        createConference,
+        inviteReviewer,
+        respondToInvitation,
+        adminApproveConference,
+        adminRejectConference,
+        saveProgramme,
+        sendAnnouncement,
+        markNotificationRead,
+        markAllNotificationsRead,
+        addToast,
+        removeToast,
+        setSimulatedDate,
+        resetDemoData,
+        simulateTimeout,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export const useApp = () => {
+  const context = useContext(AppContext);
+  if (!context) {
+    throw new Error('useApp must be used within an AppProvider');
+  }
+  return context;
+};

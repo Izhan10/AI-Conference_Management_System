@@ -1,0 +1,155 @@
+%PDF-1.4
+1 0 obj
+<< /Title (Communication-Efficient Federated Learning for Edge Intelligence on Resource-Constrained Devices) /Creator (AICMS Conference System) /Producer (AICMS PDF Generator) >>
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 4009 >>
+stream
+BT
+/F2 9 Tf 1 0 0 1 50 748.0 Tm (AICMS 2026  |  Research Submission) Tj
+/F2 20 Tf 1 0 0 1 50 725.2 Tm (Communication-Efficient Federated Learning for Edge) Tj
+/F2 20 Tf 1 0 0 1 50 696.8 Tm (Intelligence on Resource-Constrained Devices) Tj
+/F1 11 Tf 1 0 0 1 50 654.4 Tm (Mei Chen, Omar Haddad) Tj
+/F1 10 Tf 1 0 0 1 50 638.8 Tm (National University of Singapore; King Abdullah University of Science and Technology) Tj
+/F1 10 Tf 1 0 0 1 50 624.6 Tm (mei.chen@nus.edu.sg; o.haddad@kaust.edu.sa) Tj
+/F2 12 Tf 1 0 0 1 50 594.4 Tm (Abstract) Tj
+/F1 10 Tf 1 0 0 1 50 577.4 Tm (Federated learning enables collaborative model training across mobile and edge devices) Tj
+/F1 10 Tf 1 0 0 1 50 563.2 Tm (without centralizing sensitive data, but frequent model updates create a severe) Tj
+/F1 10 Tf 1 0 0 1 50 549.0 Tm (communication bottleneck in cloud and edge computing environments. We present FedEdge, a) Tj
+/F1 10 Tf 1 0 0 1 50 534.8 Tm (communication-efficient protocol that combines gradient sparsification, secure) Tj
+/F1 10 Tf 1 0 0 1 50 520.6 Tm (aggregation and asynchronous client participation. On non-IID vision and language) Tj
+/F1 10 Tf 1 0 0 1 50 506.4 Tm (benchmarks, FedEdge reduces uplink traffic by 87 percent while matching the accuracy of) Tj
+/F1 10 Tf 1 0 0 1 50 492.2 Tm (synchronous federated averaging. Our results demonstrate that secure, privacy-preserving) Tj
+/F1 10 Tf 1 0 0 1 50 478.0 Tm (distributed training is practical on resource-constrained devices with intermittent) Tj
+/F1 10 Tf 1 0 0 1 50 463.8 Tm (connectivity.) Tj
+/F1 10 Tf 1 0 0 1 50 439.6 Tm (Keywords: Federated Learning, Edge Computing, Distributed Training, Secure Aggregation) Tj
+/F2 12 Tf 1 0 0 1 50 411.4 Tm (1 Introduction) Tj
+/F1 10 Tf 1 0 0 1 50 394.3 Tm (Modern cloud computing platforms increasingly push machine learning inference and) Tj
+/F1 10 Tf 1 0 0 1 50 380.1 Tm (training toward the network edge. Edge devices such as smartphones, wearables and) Tj
+/F1 10 Tf 1 0 0 1 50 365.9 Tm (embedded gateways generate rich local data, yet privacy regulations and bandwidth limits) Tj
+/F1 10 Tf 1 0 0 1 50 351.7 Tm (make it impractical to upload raw samples to a centralized data center. Federated) Tj
+/F1 10 Tf 1 0 0 1 50 337.5 Tm (learning addresses this problem by training a shared model on decentralized data.) Tj
+/F1 10 Tf 1 0 0 1 50 323.3 Tm (Deploying federated learning at scale introduces systems challenges: clients have) Tj
+/F1 10 Tf 1 0 0 1 50 309.1 Tm (heterogeneous hardware, unreliable wireless links and non-independent data) Tj
+/F1 10 Tf 1 0 0 1 50 294.9 Tm (distributions. In addition, uplink bandwidth is scarce, so naive synchronous aggregation) Tj
+/F1 10 Tf 1 0 0 1 50 280.7 Tm (stalls when a single slow client is unavailable.) Tj
+/F2 12 Tf 1 0 0 1 50 252.5 Tm (2 System Design) Tj
+/F1 10 Tf 1 0 0 1 50 235.5 Tm (FedEdge is built around a three-tier edge computing architecture. Edge gateways) Tj
+/F1 10 Tf 1 0 0 1 50 221.3 Tm (aggregate updates from nearby devices, regional cloud nodes perform secure aggregation,) Tj
+/F1 10 Tf 1 0 0 1 50 207.1 Tm (and a central coordinator maintains the global model. Each client sparsifies its update) Tj
+/F1 10 Tf 1 0 0 1 50 192.9 Tm (by keeping only the top-k gradients and encodes the indices with a compact bitmask.) Tj
+/F1 10 Tf 1 0 0 1 50 178.7 Tm (The protocol supports fault tolerance through stale-update accounting and asynchronous) Tj
+/F1 10 Tf 1 0 0 1 50 164.5 Tm (participation. Microservices at the regional tier detect disconnected clients and) Tj
+/F1 10 Tf 1 0 0 1 50 150.3 Tm (redistribute their work, while a serverless component scales aggregation workers during) Tj
+/F1 10 Tf 1 0 0 1 50 136.1 Tm (traffic bursts. Privacy-preserving noise and cryptographic masking ensure that) Tj
+/F1 10 Tf 1 0 0 1 50 121.9 Tm (individual updates remain hidden during secure aggregation.) Tj
+/F2 12 Tf 1 0 0 1 50 93.7 Tm (3 Evaluation) Tj
+/F1 10 Tf 1 0 0 1 50 76.6 Tm (We simulate a federated testbed with 500 edge clients and heterogeneous network) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 1615 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 50 748.0 Tm (profiles, including 3G, Wi-Fi and low-power wide-area links. Federated learning) Tj
+/F1 10 Tf 1 0 0 1 50 733.8 Tm (workloads include image classification and next-word prediction. We measure wall-clock) Tj
+/F1 10 Tf 1 0 0 1 50 719.6 Tm (convergence time, uplink traffic, energy consumption and final accuracy under non-IID) Tj
+/F1 10 Tf 1 0 0 1 50 705.4 Tm (data partitions.) Tj
+/F1 10 Tf 1 0 0 1 50 691.2 Tm (FedEdge reaches target accuracy with 87 percent less uplink traffic than federated) Tj
+/F1 10 Tf 1 0 0 1 50 677.0 Tm (averaging and completes training 2.4 times faster under straggler-heavy conditions.) Tj
+/F1 10 Tf 1 0 0 1 50 662.8 Tm (Ablation studies confirm that gradient sparsification, asynchronous aggregation and) Tj
+/F1 10 Tf 1 0 0 1 50 648.6 Tm (fault-tolerant scheduling each contribute to the improvement. The protocol also remains) Tj
+/F1 10 Tf 1 0 0 1 50 634.4 Tm (stable when 30 percent of clients drop out during a round.) Tj
+/F2 12 Tf 1 0 0 1 50 606.2 Tm (4 Conclusion) Tj
+/F1 10 Tf 1 0 0 1 50 589.2 Tm (We presented a communication-efficient and privacy-preserving federated learning system) Tj
+/F1 10 Tf 1 0 0 1 50 575.0 Tm (for edge intelligence. By combining sparsification, secure aggregation and) Tj
+/F1 10 Tf 1 0 0 1 50 560.8 Tm (fault-tolerant scheduling, FedEdge makes distributed training feasible on) Tj
+/F1 10 Tf 1 0 0 1 50 546.6 Tm (resource-constrained devices and unreliable networks. Future work will explore) Tj
+/F1 10 Tf 1 0 0 1 50 532.4 Tm (cross-silo federated learning across cloud regions and hardware-aware client selection.) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 13 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+13 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 17 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+17 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000203 00000 n 
+0000000252 00000 n 
+0000000343 00000 n 
+0000000413 00000 n 
+0000000488 00000 n 
+0000000624 00000 n 
+0000004685 00000 n 
+0000004821 00000 n 
+0000006488 00000 n 
+0000006626 00000 n 
+0000006681 00000 n 
+0000006819 00000 n 
+0000006874 00000 n 
+0000007012 00000 n 
+0000007067 00000 n 
+0000007205 00000 n 
+trailer
+<< /Size 18 /Root 2 0 R /Info 1 0 R >>
+startxref
+7260
+%%EOF

@@ -1,0 +1,151 @@
+%PDF-1.4
+1 0 obj
+<< /Title (Uncertainty-Aware Segmentation of Brain Tumors in Multimodal MRI) /Creator (AICMS Conference System) /Producer (AICMS PDF Generator) >>
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 3954 >>
+stream
+BT
+/F2 9 Tf 1 0 0 1 50 748.0 Tm (AICMS 2026  |  Research Submission) Tj
+/F2 20 Tf 1 0 0 1 50 725.2 Tm (Uncertainty-Aware Segmentation of Brain Tumors in) Tj
+/F2 20 Tf 1 0 0 1 50 696.8 Tm (Multimodal MRI) Tj
+/F1 11 Tf 1 0 0 1 50 654.4 Tm (Ayesha Khan, Daniel Weber) Tj
+/F1 10 Tf 1 0 0 1 50 638.8 Tm (Aga Khan University; Technical University of Munich) Tj
+/F1 10 Tf 1 0 0 1 50 624.6 Tm (ayesha.khan@aku.edu; d.weber@tum.de) Tj
+/F2 12 Tf 1 0 0 1 50 594.4 Tm (Abstract) Tj
+/F1 10 Tf 1 0 0 1 50 577.4 Tm (Automated image segmentation of brain tumors from magnetic resonance imaging is) Tj
+/F1 10 Tf 1 0 0 1 50 563.2 Tm (essential for treatment planning, yet deep networks often produce overconfident masks in) Tj
+/F1 10 Tf 1 0 0 1 50 549.0 Tm (ambiguous regions. We propose a multimodal encoder-decoder that fuses T1, T2 and FLAIR) Tj
+/F1 10 Tf 1 0 0 1 50 534.8 Tm (sequences and estimates voxel-wise predictive uncertainty. On the BraTS benchmark our) Tj
+/F1 10 Tf 1 0 0 1 50 520.6 Tm (method improves the Dice score by 2.8 points and substantially reduces false positives) Tj
+/F1 10 Tf 1 0 0 1 50 506.4 Tm (near tumor boundaries. Ablation experiments show that multimodal fusion and) Tj
+/F1 10 Tf 1 0 0 1 50 492.2 Tm (uncertainty-guided refinement are both critical for reliable medical imaging pipelines.) Tj
+/F1 10 Tf 1 0 0 1 50 468.0 Tm (Keywords: Medical Imaging, Image Segmentation, Multimodal Learning, Object Detection) Tj
+/F2 12 Tf 1 0 0 1 50 439.8 Tm (1 Introduction) Tj
+/F1 10 Tf 1 0 0 1 50 422.7 Tm (Magnetic resonance imaging is the standard modality for diagnosing and monitoring brain) Tj
+/F1 10 Tf 1 0 0 1 50 408.5 Tm (tumors. Radiologists must delineate tumor sub-regions across several contrast sequences,) Tj
+/F1 10 Tf 1 0 0 1 50 394.3 Tm (a task that is time-consuming and subject to inter-observer variability. Automated image) Tj
+/F1 10 Tf 1 0 0 1 50 380.1 Tm (segmentation can accelerate this workflow and support reproducible measurements.) Tj
+/F1 10 Tf 1 0 0 1 50 365.9 Tm (Recent convolutional neural networks and vision transformers achieve strong segmentation) Tj
+/F1 10 Tf 1 0 0 1 50 351.7 Tm (accuracy on benchmark datasets. However, these models are typically trained with) Tj
+/F1 10 Tf 1 0 0 1 50 337.5 Tm (pixel-wise cross-entropy and produce poorly calibrated confidence maps, which limits) Tj
+/F1 10 Tf 1 0 0 1 50 323.3 Tm (their clinical adoption.) Tj
+/F2 12 Tf 1 0 0 1 50 295.1 Tm (2 Method) Tj
+/F1 10 Tf 1 0 0 1 50 278.1 Tm (Our architecture processes each MRI sequence with a shared vision transformer backbone) Tj
+/F1 10 Tf 1 0 0 1 50 263.9 Tm (and fuses features through a cross-modal attention module. A lightweight uncertainty) Tj
+/F1 10 Tf 1 0 0 1 50 249.7 Tm (head predicts voxel-wise variance, which is used to refine the segmentation boundary) Tj
+/F1 10 Tf 1 0 0 1 50 235.5 Tm (during a second pass. Multimodal learning allows the network to exploit complementary) Tj
+/F1 10 Tf 1 0 0 1 50 221.3 Tm (contrast information from T1, T2 and FLAIR images.) Tj
+/F1 10 Tf 1 0 0 1 50 207.1 Tm (We train the model with a combination of Dice loss, focal cross-entropy and a) Tj
+/F1 10 Tf 1 0 0 1 50 192.9 Tm (heteroscedastic uncertainty objective. Image segmentation masks are refined using) Tj
+/F1 10 Tf 1 0 0 1 50 178.7 Tm (uncertainty-guided morphological smoothing, and an auxiliary object detection head) Tj
+/F1 10 Tf 1 0 0 1 50 164.5 Tm (localizes the tumor core before dense prediction.) Tj
+/F2 12 Tf 1 0 0 1 50 136.3 Tm (3 Experiments) Tj
+/F1 10 Tf 1 0 0 1 50 119.2 Tm (We evaluate on the BraTS brain tumor segmentation challenge using five-fold) Tj
+/F1 10 Tf 1 0 0 1 50 105.0 Tm (cross-validation. We compare against U-Net, nnU-Net and a Swin transformer baseline) Tj
+/F1 10 Tf 1 0 0 1 50 90.8 Tm (using the Dice similarity coefficient and the 95th percentile Hausdorff distance. Our) Tj
+/F1 10 Tf 1 0 0 1 50 76.6 Tm (method achieves state-of-the-art results on whole-tumor, tumor-core and enhancing-tumor) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 1021 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 50 748.0 Tm (regions.) Tj
+/F1 10 Tf 1 0 0 1 50 733.8 Tm (Visualizations of medical imaging predictions show that the uncertainty maps highlight) Tj
+/F1 10 Tf 1 0 0 1 50 719.6 Tm (ambiguous boundaries and necrotic tissue. Downstream analysis demonstrates that) Tj
+/F1 10 Tf 1 0 0 1 50 705.4 Tm (uncertainty-guided triage reduces the number of slices requiring manual review by 21) Tj
+/F1 10 Tf 1 0 0 1 50 691.2 Tm (percent.) Tj
+/F2 12 Tf 1 0 0 1 50 663.0 Tm (4 Conclusion) Tj
+/F1 10 Tf 1 0 0 1 50 646.0 Tm (We introduced an uncertainty-aware multimodal network for brain tumor image) Tj
+/F1 10 Tf 1 0 0 1 50 631.8 Tm (segmentation. By combining cross-modal attention with voxel-wise uncertainty estimation,) Tj
+/F1 10 Tf 1 0 0 1 50 617.6 Tm (the model improves both overlap accuracy and boundary quality. Future work will extend) Tj
+/F1 10 Tf 1 0 0 1 50 603.4 Tm (the approach to three-dimensional video-like perfusion imaging and other medical imaging) Tj
+/F1 10 Tf 1 0 0 1 50 589.2 Tm (tasks.) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 13 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+13 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 17 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+17 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000171 00000 n 
+0000000220 00000 n 
+0000000311 00000 n 
+0000000381 00000 n 
+0000000456 00000 n 
+0000000592 00000 n 
+0000004598 00000 n 
+0000004734 00000 n 
+0000005807 00000 n 
+0000005945 00000 n 
+0000006000 00000 n 
+0000006138 00000 n 
+0000006193 00000 n 
+0000006331 00000 n 
+0000006386 00000 n 
+0000006524 00000 n 
+trailer
+<< /Size 18 /Root 2 0 R /Info 1 0 R >>
+startxref
+6579
+%%EOF

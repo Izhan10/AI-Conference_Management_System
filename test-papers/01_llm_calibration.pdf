@@ -1,0 +1,150 @@
+%PDF-1.4
+1 0 obj
+<< /Title (Calibrated Uncertainty Estimation for Retrieval-Augmented Language Models) /Creator (AICMS Conference System) /Producer (AICMS PDF Generator) >>
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 4033 >>
+stream
+BT
+/F2 9 Tf 1 0 0 1 50 748.0 Tm (AICMS 2026  |  Research Submission) Tj
+/F2 20 Tf 1 0 0 1 50 725.2 Tm (Calibrated Uncertainty Estimation for Retrieval-Augmented) Tj
+/F2 20 Tf 1 0 0 1 50 696.8 Tm (Language Models) Tj
+/F1 11 Tf 1 0 0 1 50 654.4 Tm (Sarah Lin, Bilal Farooq, Amina Yusuf) Tj
+/F1 10 Tf 1 0 0 1 50 638.8 Tm (Stanford University; Capital University of Science and Technology; University of Oxford) Tj
+/F1 10 Tf 1 0 0 1 50 624.6 Tm (s.lin@stanford.edu; b.farooq@cust.edu.pk; a.yusuf@oxford.ac.uk) Tj
+/F2 12 Tf 1 0 0 1 50 594.4 Tm (Abstract) Tj
+/F1 10 Tf 1 0 0 1 50 577.4 Tm (Retrieval-augmented generation reduces hallucinations in large language models by) Tj
+/F1 10 Tf 1 0 0 1 50 563.2 Tm (grounding answers in external documents, yet confidence calibration remains a critical) Tj
+/F1 10 Tf 1 0 0 1 50 549.0 Tm (challenge in safety-critical deployments. We introduce CalibRAG, a dual-stage post-hoc) Tj
+/F1 10 Tf 1 0 0 1 50 534.8 Tm (calibration framework that evaluates retrieval document density and token-level logit) Tj
+/F1 10 Tf 1 0 0 1 50 520.6 Tm (entropy. Evaluated on HotpotQA and BioASQ benchmarks, CalibRAG reduces expected) Tj
+/F1 10 Tf 1 0 0 1 50 506.4 Tm (calibration error by 34.2 percent while preserving exact-match accuracy. Our analysis) Tj
+/F1 10 Tf 1 0 0 1 50 492.2 Tm (further shows that retrieval overlap and model uncertainty are complementary signals for) Tj
+/F1 10 Tf 1 0 0 1 50 478.0 Tm (reliable natural language processing pipelines.) Tj
+/F1 10 Tf 1 0 0 1 50 453.8 Tm (Keywords: Retrieval-Augmented Generation, Uncertainty Estimation, Model Calibration, Natural Language Processing) Tj
+/F2 12 Tf 1 0 0 1 50 425.6 Tm (1 Introduction) Tj
+/F1 10 Tf 1 0 0 1 50 408.5 Tm (Large language models are increasingly deployed in question answering systems where) Tj
+/F1 10 Tf 1 0 0 1 50 394.3 Tm (users need calibrated confidence signals. Retrieval-augmented generation combines a) Tj
+/F1 10 Tf 1 0 0 1 50 380.1 Tm (retriever with a generative language model, but the resulting pipeline can be) Tj
+/F1 10 Tf 1 0 0 1 50 365.9 Tm (overconfident when retrieved passages are noisy or contradictory. This paper studies) Tj
+/F1 10 Tf 1 0 0 1 50 351.7 Tm (uncertainty estimation and model calibration for retrieval-augmented natural language) Tj
+/F1 10 Tf 1 0 0 1 50 337.5 Tm (processing.) Tj
+/F1 10 Tf 1 0 0 1 50 323.3 Tm (We argue that calibration for generative AI systems must be retrieval-aware. A model) Tj
+/F1 10 Tf 1 0 0 1 50 309.1 Tm (that grounds its answers in external evidence should express lower confidence when the) Tj
+/F1 10 Tf 1 0 0 1 50 294.9 Tm (retrieved documents disagree or when the answer spans are unstable across passages.) Tj
+/F2 12 Tf 1 0 0 1 50 266.7 Tm (2 Method) Tj
+/F1 10 Tf 1 0 0 1 50 249.7 Tm (CalibRAG trains a lightweight calibration head on held-out queries. The head consumes) Tj
+/F1 10 Tf 1 0 0 1 50 235.5 Tm (token-level entropy, retrieval document density, rank agreement, and answer span) Tj
+/F1 10 Tf 1 0 0 1 50 221.3 Tm (stability. A temperature scaling stage maps the fused score to a calibrated probability.) Tj
+/F1 10 Tf 1 0 0 1 50 207.1 Tm (The method requires no retraining of the underlying language model and can be applied to) Tj
+/F1 10 Tf 1 0 0 1 50 192.9 Tm (any transformer-based reader.) Tj
+/F1 10 Tf 1 0 0 1 50 178.7 Tm (The calibration head is optimized with a proper scoring rule that combines negative) Tj
+/F1 10 Tf 1 0 0 1 50 164.5 Tm (log-likelihood with a Brier decomposition term. We also introduce a retrieval-overlap) Tj
+/F1 10 Tf 1 0 0 1 50 150.3 Tm (feature that measures how many retrieved passages support the generated answer.) Tj
+/F2 12 Tf 1 0 0 1 50 122.1 Tm (3 Experiments) Tj
+/F1 10 Tf 1 0 0 1 50 105.0 Tm (We evaluate on HotpotQA, BioASQ, and a held-out internal corpus of scientific questions.) Tj
+/F1 10 Tf 1 0 0 1 50 90.8 Tm (Metrics include expected calibration error, Brier score, exact match, and answer) Tj
+/F1 10 Tf 1 0 0 1 50 76.6 Tm (coverage. All experiments use a fixed retrieval index and report averages over five) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 984 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 50 748.0 Tm (random seeds.) Tj
+/F1 10 Tf 1 0 0 1 50 733.8 Tm (Across every benchmark, CalibRAG improves calibration without reducing accuracy.) Tj
+/F1 10 Tf 1 0 0 1 50 719.6 Tm (Ablations show that retrieval density contributes the largest improvement on multi-hop) Tj
+/F1 10 Tf 1 0 0 1 50 705.4 Tm (questions, whereas span stability is most useful for biomedical queries. The method adds) Tj
+/F1 10 Tf 1 0 0 1 50 691.2 Tm (negligible inference latency.) Tj
+/F2 12 Tf 1 0 0 1 50 663.0 Tm (4 Conclusion) Tj
+/F1 10 Tf 1 0 0 1 50 646.0 Tm (We presented a retrieval-aware calibration framework for language models. Experiments) Tj
+/F1 10 Tf 1 0 0 1 50 631.8 Tm (across question answering benchmarks show improved uncertainty estimates without) Tj
+/F1 10 Tf 1 0 0 1 50 617.6 Tm (sacrificing accuracy. The approach provides a practical path toward safer natural) Tj
+/F1 10 Tf 1 0 0 1 50 603.4 Tm (language processing systems that communicate confidence honestly.) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 13 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+13 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 17 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+17 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000180 00000 n 
+0000000229 00000 n 
+0000000320 00000 n 
+0000000390 00000 n 
+0000000465 00000 n 
+0000000601 00000 n 
+0000004686 00000 n 
+0000004822 00000 n 
+0000005857 00000 n 
+0000005995 00000 n 
+0000006050 00000 n 
+0000006188 00000 n 
+0000006243 00000 n 
+0000006381 00000 n 
+0000006436 00000 n 
+0000006574 00000 n 
+trailer
+<< /Size 18 /Root 2 0 R /Info 1 0 R >>
+startxref
+6629
+%%EOF

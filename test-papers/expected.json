@@ -1,0 +1,148 @@
+{
+  "07_scanned_no_text.pdf": {
+    "expectExtractionFailure": true
+  },
+  "01_llm_calibration.pdf": {
+    "title": "Calibrated Uncertainty Estimation for Retrieval-Augmented Language Models",
+    "expectedTrack": "Artificial Intelligence & Machine Learning",
+    "keywords": [
+      "Retrieval-Augmented Generation",
+      "Uncertainty Estimation",
+      "Model Calibration",
+      "Natural Language Processing"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Sarah Lin",
+        "email": "s.lin@stanford.edu",
+        "affiliation": "Stanford University"
+      },
+      {
+        "name": "Bilal Farooq",
+        "email": "b.farooq@cust.edu.pk",
+        "affiliation": "Capital University of Science and Technology"
+      },
+      {
+        "name": "Amina Yusuf",
+        "email": "a.yusuf@oxford.ac.uk",
+        "affiliation": "University of Oxford"
+      }
+    ]
+  },
+  "02_medical_image_segmentation.pdf": {
+    "title": "Uncertainty-Aware Segmentation of Brain Tumors in Multimodal MRI",
+    "expectedTrack": "Computer Vision & Multimedia",
+    "keywords": [
+      "Medical Imaging",
+      "Image Segmentation",
+      "Multimodal Learning",
+      "Object Detection"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Ayesha Khan",
+        "email": "ayesha.khan@aku.edu",
+        "affiliation": "Aga Khan University"
+      },
+      {
+        "name": "Daniel Weber",
+        "email": "d.weber@tum.de",
+        "affiliation": "Technical University of Munich"
+      }
+    ]
+  },
+  "03_federated_edge_learning.pdf": {
+    "title": "Communication-Efficient Federated Learning for Edge Intelligence on Resource-Constrained Devices",
+    "expectedTrack": "Distributed & Cloud Systems",
+    "keywords": [
+      "Federated Learning",
+      "Edge Computing",
+      "Distributed Training",
+      "Secure Aggregation"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Mei Chen",
+        "email": "mei.chen@nus.edu.sg",
+        "affiliation": "National University of Singapore"
+      },
+      {
+        "name": "Omar Haddad",
+        "email": "o.haddad@kaust.edu.sa",
+        "affiliation": "King Abdullah University of Science and Technology"
+      }
+    ]
+  },
+  "04_vulnerability_detection.pdf": {
+    "title": "Static Program Analysis for Detecting Memory-Safety Vulnerabilities in Rust and C",
+    "expectedTrack": "Software Engineering & Security",
+    "keywords": [
+      "Vulnerability Detection",
+      "Program Analysis",
+      "Software Testing",
+      "Static Analysis"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Lucas Meyer",
+        "email": "l.meyer@ethz.ch",
+        "affiliation": "ETH Zurich"
+      },
+      {
+        "name": "Priya Nair",
+        "email": "priya.nair@iitb.ac.in",
+        "affiliation": "Indian Institute of Technology Bombay"
+      }
+    ]
+  },
+  "05_hci_accessibility.pdf": {
+    "title": "Co-Designing Accessible Voice Interfaces with Older Adults: A Longitudinal Usability Study",
+    "expectedTrack": "Human-Computer Interaction",
+    "keywords": [
+      "Accessibility",
+      "Usability",
+      "Interaction Design",
+      "User Studies"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Hannah Brooks",
+        "email": "h.brooks@ucl.ac.uk",
+        "affiliation": "University College London"
+      },
+      {
+        "name": "Kenji Sato",
+        "email": "k.sato@u-tokyo.ac.jp",
+        "affiliation": "University of Tokyo"
+      }
+    ]
+  },
+  "06_video_multimodal.pdf": {
+    "title": "Temporal Object Detection and Action Recognition in Egocentric Video with Multimodal Transformers",
+    "expectedTrack": "Computer Vision & Multimedia",
+    "keywords": [
+      "Video Understanding",
+      "Object Detection",
+      "Multimodal Learning",
+      "Action Recognition"
+    ],
+    "paperType": "Full Paper",
+    "coAuthors": [
+      {
+        "name": "Sofia Rossi",
+        "email": "s.rossi@polimi.it",
+        "affiliation": "Politecnico di Milano"
+      },
+      {
+        "name": "Arjun Patel",
+        "email": "arjun.patel@iisc.ac.in",
+        "affiliation": "Indian Institute of Science"
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AICMS - AI-Powered Conference Management System",
+  "description": "Unified AI-Powered Conference Management System supporting Author, Reviewer, Conference Chair, and Administrator roles with persistent workflows and simulated AI assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

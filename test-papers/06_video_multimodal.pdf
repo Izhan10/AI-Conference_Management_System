@@ -1,0 +1,155 @@
+%PDF-1.4
+1 0 obj
+<< /Title (Temporal Object Detection and Action Recognition in Egocentric Video with Multimodal Transformers) /Creator (AICMS Conference System) /Producer (AICMS PDF Generator) >>
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 3960 >>
+stream
+BT
+/F2 9 Tf 1 0 0 1 50 748.0 Tm (AICMS 2026  |  Research Submission) Tj
+/F2 20 Tf 1 0 0 1 50 725.2 Tm (Temporal Object Detection and Action Recognition in) Tj
+/F2 20 Tf 1 0 0 1 50 696.8 Tm (Egocentric Video with Multimodal Transformers) Tj
+/F1 11 Tf 1 0 0 1 50 654.4 Tm (Sofia Rossi, Arjun Patel) Tj
+/F1 10 Tf 1 0 0 1 50 638.8 Tm (Politecnico di Milano; Indian Institute of Science) Tj
+/F1 10 Tf 1 0 0 1 50 624.6 Tm (s.rossi@polimi.it; arjun.patel@iisc.ac.in) Tj
+/F2 12 Tf 1 0 0 1 50 594.4 Tm (Abstract) Tj
+/F1 10 Tf 1 0 0 1 50 577.4 Tm (Egocentric video captured by wearable cameras provides a first-person view of human) Tj
+/F1 10 Tf 1 0 0 1 50 563.2 Tm (activity, but object detection and action recognition are challenging due to motion) Tj
+/F1 10 Tf 1 0 0 1 50 549.0 Tm (blur, occlusion and rapid viewpoint changes. We introduce EgoFormer, a multimodal) Tj
+/F1 10 Tf 1 0 0 1 50 534.8 Tm (transformer that jointly models video frames, optical flow and narration text for) Tj
+/F1 10 Tf 1 0 0 1 50 520.6 Tm (temporally consistent understanding. EgoFormer achieves state-of-the-art results on) Tj
+/F1 10 Tf 1 0 0 1 50 506.4 Tm (Ego4D and Epic-Kitchens for temporal object detection and action anticipation. Our) Tj
+/F1 10 Tf 1 0 0 1 50 492.2 Tm (ablation study shows that cross-modal attention between visual tokens and narration) Tj
+/F1 10 Tf 1 0 0 1 50 478.0 Tm (significantly improves recognition of rare actions, highlighting the value of multimodal) Tj
+/F1 10 Tf 1 0 0 1 50 463.8 Tm (learning for multimedia applications.) Tj
+/F1 10 Tf 1 0 0 1 50 439.6 Tm (Keywords: Video Understanding, Object Detection, Multimodal Learning, Action Recognition) Tj
+/F2 12 Tf 1 0 0 1 50 411.4 Tm (1 Introduction) Tj
+/F1 10 Tf 1 0 0 1 50 394.3 Tm (Wearable cameras and smart glasses are generating a growing volume of egocentric video.) Tj
+/F1 10 Tf 1 0 0 1 50 380.1 Tm (Unlike third-person recordings, first-person video exhibits frequent camera motion,) Tj
+/F1 10 Tf 1 0 0 1 50 365.9 Tm (hands interacting with objects and severe occlusion. These characteristics make image) Tj
+/F1 10 Tf 1 0 0 1 50 351.7 Tm (and video understanding difficult for models trained on static web images.) Tj
+/F1 10 Tf 1 0 0 1 50 337.5 Tm (Recent multimodal learning approaches align visual features with language and audio,) Tj
+/F1 10 Tf 1 0 0 1 50 323.3 Tm (enabling transfer across tasks. Yet most video transformers process short clips) Tj
+/F1 10 Tf 1 0 0 1 50 309.1 Tm (independently and ignore long-range temporal context. Action recognition and object) Tj
+/F1 10 Tf 1 0 0 1 50 294.9 Tm (detection in particular benefit from reasoning about what happened before and after a) Tj
+/F1 10 Tf 1 0 0 1 50 280.7 Tm (frame.) Tj
+/F2 12 Tf 1 0 0 1 50 252.5 Tm (2 Method) Tj
+/F1 10 Tf 1 0 0 1 50 235.5 Tm (EgoFormer is a unified video-language architecture. A vision transformer backbone) Tj
+/F1 10 Tf 1 0 0 1 50 221.3 Tm (extracts spatial tokens from sampled frames, while a lightweight optical-flow stream) Tj
+/F1 10 Tf 1 0 0 1 50 207.1 Tm (supplies motion cues. A text encoder embeds automatically generated narration and speech) Tj
+/F1 10 Tf 1 0 0 1 50 192.9 Tm (transcripts. Cross-modal attention layers then fuse visual, motion and textual tokens) Tj
+/F1 10 Tf 1 0 0 1 50 178.7 Tm (into a shared representation for temporal object detection and action recognition.) Tj
+/F1 10 Tf 1 0 0 1 50 164.5 Tm (To handle long videos efficiently, we introduce a memory bank that summarizes past clips) Tj
+/F1 10 Tf 1 0 0 1 50 150.3 Tm (and attends to them with a sparse attention pattern. Object detection queries are) Tj
+/F1 10 Tf 1 0 0 1 50 136.1 Tm (decoded with a DETR-style set predictor, while action labels are predicted with a) Tj
+/F1 10 Tf 1 0 0 1 50 121.9 Tm (temporal localization head. The model is trained end-to-end with a combination of) Tj
+/F1 10 Tf 1 0 0 1 50 107.7 Tm (detection, classification and contrastive alignment losses.) Tj
+/F2 12 Tf 1 0 0 1 50 79.5 Tm (3 Experiments) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 1552 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 50 748.0 Tm (We evaluate EgoFormer on the Ego4D and Epic-Kitchens benchmarks for temporal object) Tj
+/F1 10 Tf 1 0 0 1 50 733.8 Tm (detection, action recognition and action anticipation. Compared with strong image-based) Tj
+/F1 10 Tf 1 0 0 1 50 719.6 Tm (and video-only baselines, our multimodal model improves mean average precision by 3.6) Tj
+/F1 10 Tf 1 0 0 1 50 705.4 Tm (points and top-1 action recognition accuracy by 4.1 points.) Tj
+/F1 10 Tf 1 0 0 1 50 691.2 Tm (Ablation studies confirm that optical flow helps with fast camera motion, while) Tj
+/F1 10 Tf 1 0 0 1 50 677.0 Tm (narration text is especially valuable for rare fine-grained actions. We also analyze) Tj
+/F1 10 Tf 1 0 0 1 50 662.8 Tm (multimedia retrieval using EgoFormer features, showing improved video-to-text search on) Tj
+/F1 10 Tf 1 0 0 1 50 648.6 Tm (Ego4D. Qualitative results demonstrate temporally consistent object tracks under heavy) Tj
+/F1 10 Tf 1 0 0 1 50 634.4 Tm (occlusion.) Tj
+/F2 12 Tf 1 0 0 1 50 606.2 Tm (4 Conclusion) Tj
+/F1 10 Tf 1 0 0 1 50 589.2 Tm (We presented EgoFormer, a multimodal transformer for temporal object detection and) Tj
+/F1 10 Tf 1 0 0 1 50 575.0 Tm (action recognition in egocentric video. By jointly modeling frames, motion and) Tj
+/F1 10 Tf 1 0 0 1 50 560.8 Tm (narration, the model achieves accurate and temporally consistent video understanding.) Tj
+/F1 10 Tf 1 0 0 1 50 546.6 Tm (Future work will explore on-device streaming inference and interactive video) Tj
+/F1 10 Tf 1 0 0 1 50 532.4 Tm (summarization.) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 13 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+13 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 17 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>
+endobj
+17 0 obj
+<< /Length 5 >>
+stream
+BT
+ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000204 00000 n 
+0000000253 00000 n 
+0000000344 00000 n 
+0000000414 00000 n 
+0000000489 00000 n 
+0000000625 00000 n 
+0000004637 00000 n 
+0000004773 00000 n 
+0000006377 00000 n 
+0000006515 00000 n 
+0000006570 00000 n 
+0000006708 00000 n 
+0000006763 00000 n 
+0000006901 00000 n 
+0000006956 00000 n 
+0000007094 00000 n 
+trailer
+<< /Size 18 /Root 2 0 R /Info 1 0 R >>
+startxref
+7149
+%%EOF
