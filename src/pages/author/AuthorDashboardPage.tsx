@@ -91,7 +91,7 @@ export const AuthorDashboardPage: React.FC = () => {
       </div>
 
       {/* Summary for the selected conference only */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         {[
           { label: 'Papers submitted', value: String(myPapers.length), note: `${activeConference.acronym} ${activeConference.year}` },
           { label: 'Under review', value: String(underReviewCount), note: 'Waiting for reviewers' },
@@ -99,6 +99,11 @@ export const AuthorDashboardPage: React.FC = () => {
           {
             label: 'Submission deadline',
             value: submissionDeadline || 'Not set',
+            note: updatesOpen ? 'Deadline not passed' : 'Deadline passed',
+          },
+          {
+            label: 'Updates open',
+            value: updatesOpen ? 'Yes' : 'No',
             note: updatesOpen ? 'Paper updates are open' : 'Paper updates are closed',
           },
         ].map((stat) => (
