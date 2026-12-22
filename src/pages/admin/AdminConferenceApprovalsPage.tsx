@@ -2,12 +2,20 @@ import React, { useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { Conference } from '../../types';
 import { Search, Info, Mail, X, AlertTriangle } from 'lucide-react';
+import { isServerRecordId } from '../../services/conferenceApi';
 
 export const AdminConferenceApprovalsPage: React.FC = () => {
-  const { conferences, users, adminApproveConference, adminRejectConference, addToast } = useApp();
+  const { conferences, users, adminApproveConference, adminRejectConference } = useApp();
+
+  // Conference governance is server-owned; prototype seed proposals are not
+  // actionable by the administrator and must never appear in this queue.
+  const serverConferences = conferences.filter((c) => isServerRecordId(c.id));
 
   const requesterOf = (conf: Conference) =>
-    users.find((u) => u.id === (conf.requesterId || conf.chairId));
+    users.find((u) => u.id === (conf.requesterId || conf.chairId)) || {
+      name: conf.requesterName,
+      email: conf.requesterEmail,
+    };
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
@@ -16,13 +24,13 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
   const [rejectReason, setRejectReason] = useState('');
   const [rejectError, setRejectError] = useState(false);
 
-  const pendingCount = conferences.filter((c) => c.status === 'Pending Approval').length;
-  const approvedCount = conferences.filter(
+  const pendingCount = serverConferences.filter((c) => c.status === 'Pending Approval').length;
+  const approvedCount = serverConferences.filter(
     (c) => c.status === 'Active' || c.status === 'Concluded'
   ).length;
-  const rejectedCount = conferences.filter((c) => c.status === 'Rejected').length;
+  const rejectedCount = serverConferences.filter((c) => c.status === 'Rejected').length;
 
-  const filtered = conferences.filter((c) => {
+  const filtered = serverConferences.filter((c) => {
     if (statusFilter === 'PENDING' && c.status !== 'Pending Approval') return false;
     if (statusFilter === 'APPROVED' && c.status !== 'Active' && c.status !== 'Concluded') return false;
     if (statusFilter === 'REJECTED' && c.status !== 'Rejected') return false;
@@ -43,18 +51,13 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
     'Requested dates conflict with existing flagship association calendar.',
   ];
 
-  const handleConfirmReject = () => {
+  const handleConfirmReject = async () => {
     if (!rejectTarget) return;
     if (!rejectReason.trim()) {
       setRejectError(true);
       return;
     }
-    adminRejectConference(rejectTarget.id, rejectReason.trim());
-    addToast(
-      'Conference Rejected',
-      `${rejectTarget.acronym} proposal rejected and the requester notified via email.`,
-      'info'
-    );
+    await adminRejectConference(rejectTarget.id, rejectReason.trim());
     setRejectTarget(null);
     setRejectReason('');
     setRejectError(false);
@@ -151,7 +154,7 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
               </span>
               <div className="flex items-baseline gap-2 mt-1">
                 <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 leading-none">
-                  {conferences.length}
+                  {serverConferences.length}
                 </span>
                 <span className="text-xs sm:text-sm font-medium text-slate-500">this cycle</span>
               </div>
@@ -165,7 +168,7 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
         <div className="inline-flex p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 text-xs font-semibold text-slate-600">
           {(
             [
-              { id: 'ALL', label: `All (${conferences.length})` },
+              { id: 'ALL', label: `All (${serverConferences.length})` },
               { id: 'PENDING', label: `Pending (${pendingCount})` },
               { id: 'APPROVED', label: `Approved (${approvedCount})` },
               ...(rejectedCount > 0 ? [{ id: 'REJECTED', label: `Rejected (${rejectedCount})` }] : []),
@@ -257,12 +260,7 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
-                                adminApproveConference(conf.id);
-                                addToast(
-                                  'Conference Approved',
-                                  `${conf.acronym} ${conf.year} is now live across Author, Reviewer & Chair portals.`,
-                                  'success'
-                                );
+                                void adminApproveConference(conf.id);
                               }}
                               className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold shadow-xs cursor-pointer"
                             >
@@ -371,12 +369,7 @@ export const AdminConferenceApprovalsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      adminApproveConference(drawerConf.id);
-                      addToast(
-                        'Conference Approved',
-                        `${drawerConf.acronym} ${drawerConf.year} is now active.`,
-                        'success'
-                      );
+                      void adminApproveConference(drawerConf.id);
                       setDrawerConf(null);
                     }}
                     className="px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"

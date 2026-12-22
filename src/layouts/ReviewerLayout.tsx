@@ -365,8 +365,7 @@ export const ReviewerLayout: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setProfileMenuOpen(false);
-                    logout();
-                    navigate('/login');
+                    void logout().then(() => navigate('/login'));
                   }}
                   className="w-full text-left px-3 py-2 text-[13px] text-[#ba1a1a] hover:bg-[#ffdad6]/40 flex items-center gap-2 transition-colors cursor-pointer"
                 >

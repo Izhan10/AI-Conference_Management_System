@@ -9,3 +9,9 @@ coverage/
 
 # Local Netlify folder
 .netlify
+
+# Prisma generated client and backend build output
+server/src/generated/
+server/dist/
+storage/
+.neon

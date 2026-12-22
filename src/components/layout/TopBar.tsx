@@ -114,8 +114,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleSidebar }) => {
                   <button
                     onClick={() => {
                       setUserMenuOpen(false);
-                      logout();
-                      navigate('/login');
+                      void logout().then(() => navigate('/login'));
                     }}
                     className="w-full flex items-center gap-2 px-3.5 py-2 text-rose-600 hover:bg-rose-50 text-left font-medium"
                   >

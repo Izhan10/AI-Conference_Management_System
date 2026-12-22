@@ -46,6 +46,56 @@ import {
 } from '../data/seed';
 import { buildAnonymizedReviewVersion, buildReviewVersion } from '../services/anonymizer';
 import { putOriginalPdf } from '../services/reviewPdfStore';
+import {
+  submitServerPaper,
+  updateServerSubmission,
+  reviseServerPaper,
+  uploadServerCameraReady,
+  withdrawServerPaper,
+  listServerPapers,
+  fileToBase64,
+  type ServerPaper,
+  type PaperManuscriptInput,
+} from '../services/paperApi';
+import {
+  ApiClientError,
+  authChangePassword,
+  authDisableTwoFactor,
+  authEnableTwoFactor,
+  authForgotPassword,
+  authLogin,
+  authLogout,
+  authMe,
+  authRegister,
+  authResetPassword,
+  authResendVerification,
+  authSetupTwoFactor,
+  authUpdateMe,
+  authVerifyEmail,
+  authVerifyTwoFactor,
+  getApiErrorMessage,
+  type AuthUser,
+  type TwoFactorVerifyInput,
+  type UpdateProfileInput,
+} from '../services/api';
+import {
+  approveServerConference,
+  createServerConference,
+  getServerWorkspace,
+  inviteServerReviewer,
+  isServerInvitationToken,
+  isServerRecordId,
+  listServerConferences,
+  mapServerConference,
+  mapServerInvitation,
+  mapServerNotification,
+  markAllServerNotificationsRead,
+  markServerNotificationRead,
+  rejectServerConference,
+  respondToServerInvitation,
+  updateServerCfp,
+  type ServerConferenceDto,
+} from '../services/conferenceApi';
 
 export interface ToastMessage {
   id: string;
@@ -56,6 +106,8 @@ export interface ToastMessage {
 
 interface AppContextType {
   // State
+  /** False until the initial `/auth/me` session check has completed. */
+  authReady: boolean;
   users: User[];
   currentUser: User | null;
   activeConferenceId: string;
@@ -94,24 +146,52 @@ interface AppContextType {
   // Actions
   login: (
     email: string,
-    pass: string
-  ) => { success: boolean; requires2FA?: boolean; error?: string; role?: UserRole };
-  verify2FA: (code: string) => boolean;
-  demoLogin: (email: string, preferredRole?: UserRole) => void;
-  logout: () => void;
+    password: string
+  ) => Promise<{
+    success: boolean;
+    requires2FA?: boolean;
+    error?: string;
+    errorCode?: string;
+    role?: UserRole;
+  }>;
+  verify2FA: (
+    input: TwoFactorVerifyInput
+  ) => Promise<{ success: boolean; error?: string; role?: UserRole }>;
+  logout: () => Promise<void>;
   switchRole: (role: UserRole) => void;
   registerUser: (
     name: string,
     email: string,
+    password: string,
     affiliation: string,
     country: string,
     interests: string[]
-  ) => void;
-  verifyEmailToken: (email: string) => void;
-  resetPassword: (email: string, newPassword: string) => { success: boolean; error?: string };
-  changePassword: (currentPassword: string, newPassword: string) => { success: boolean; error?: string };
-  updateUserProfile: (updates: Partial<User>) => void;
-  toggle2FA: (enabled: boolean) => void;
+  ) => Promise<{ success: boolean; error?: string }>;
+  verifyEmailToken: (token: string) => Promise<{ success: boolean; error?: string }>;
+  resendVerificationEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  resetPassword: (
+    token: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  updateUserProfile: (updates: Partial<User>) => Promise<{ success: boolean; error?: string }>;
+  startTwoFactorSetup: () => Promise<{
+    success: boolean;
+    secret?: string;
+    otpauthUri?: string;
+    error?: string;
+  }>;
+  enableTwoFactor: (
+    code: string
+  ) => Promise<{ success: boolean; recoveryCodes?: string[]; error?: string }>;
+  disableTwoFactor: (
+    password: string,
+    code: string
+  ) => Promise<{ success: boolean; error?: string }>;
   setActiveConferenceId: (id: string) => void;
 
   submitPaper: (
@@ -122,7 +202,7 @@ interface AppContextType {
       supplementaryFiles?: { name: string; size: number }[];
     }
   ) => Promise<string>;
-  withdrawPaper: (paperId: string) => void;
+  withdrawPaper: (paperId: string) => Promise<void>;
   getSubmissionUpdateWindow: (paperId: string) => { open: boolean; deadline: string; reason?: string };
   updateSubmission: (
     paperId: string,
@@ -142,7 +222,7 @@ interface AppContextType {
     file: { name: string; size: number; sourceFile?: File },
     notes?: string
   ) => Promise<void>;
-  uploadCameraReady: (paperId: string, file: { name: string; size: number }) => void;
+  uploadCameraReady: (paperId: string, file: { name: string; size: number; sourceFile?: File }) => Promise<void>;
 
   saveBids: (
     reviewerId: string,
@@ -155,25 +235,30 @@ interface AppContextType {
   autoAssignReviewers: () => { assignedCount: number; warnings: string[] };
 
   saveReview: (review: Omit<Review, 'id' | 'updatedAt'>) => { success: boolean; error?: string };
-  updateCFP: (conferenceId: string, cfp: CallForPapers) => { success: boolean; error?: string };
+  updateCFP: (conferenceId: string, cfp: CallForPapers) => Promise<{ success: boolean; error?: string }>;
   updateReviewFormConfig: (config: ReviewFormConfig) => void;
   recordDecision: (paperId: string, recommendation: 'Accept' | 'Reject' | 'Revision', notes?: string) => void;
   requestReviewClarification: (paperId: string, message: string) => void;
   referToAreaChair: (paperId: string, areaChairName: string, note: string) => void;
   saveShortlist: (paperIds: string[]) => void;
 
-  createConference: (conf: Omit<Conference, 'id' | 'chairId' | 'status' | 'requesterId'>) => Conference | null;
-  inviteReviewer: (email: string, name?: string) => { token: string };
-  respondToInvitation: (token: string, status: 'Accepted' | 'Declined', reason?: string) => void;
+  createConference: (conf: Omit<Conference, 'id' | 'chairId' | 'status' | 'requesterId'>) => Promise<Conference | null>;
+  inviteReviewer: (email: string, name?: string) => Promise<{ token: string; sent: boolean }>;
+  /** Accepts either a raw invitation token (from an e-mail link) or a server invitation id. */
+  respondToInvitation: (
+    reference: string,
+    status: 'Accepted' | 'Declined',
+    reason?: string
+  ) => Promise<boolean>;
 
-  adminApproveConference: (conferenceId: string) => void;
-  adminRejectConference: (conferenceId: string, reason: string) => void;
+  adminApproveConference: (conferenceId: string) => Promise<void>;
+  adminRejectConference: (conferenceId: string, reason: string) => Promise<void>;
 
   saveProgramme: (sessions: SessionItem[], isPublished: boolean) => { success: boolean; clashes: string[] };
   sendAnnouncement: (title: string, content: string, targetAudience: 'All' | 'Authors' | 'Reviewers' | 'Committee') => void;
 
-  markNotificationRead: (id: string) => void;
-  markAllNotificationsRead: () => void;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   addToast: (title: string, message?: string, type?: ToastMessage['type']) => void;
   removeToast: (id: string) => void;
 
@@ -217,8 +302,9 @@ const readInitialStore = (): any => {
 
 const initialStore = readInitialStore();
 
-const initialMemberships: ConferenceMembership[] =
-  Array.isArray(initialStore?.memberships) ? initialStore.memberships : SEED_MEMBERSHIPS;
+const initialMemberships: ConferenceMembership[] = (
+  Array.isArray(initialStore?.memberships) ? initialStore.memberships : SEED_MEMBERSHIPS
+).filter((entry: ConferenceMembership) => !isServerRecordId(entry.id));
 
 const isListedConference = (conference: Conference): boolean =>
   conference.status !== 'Pending Approval' && conference.status !== 'Rejected';
@@ -292,10 +378,127 @@ const sanitizeUser = (rawUser: any): User | null => {
   const activeRole: UserRole = roles.includes('Admin')
     ? 'Admin'
     : (['Author', 'Reviewer', 'Chair'].includes(rawUser.activeRole) ? rawUser.activeRole : 'Author');
+  const sanitized = { ...rawUser };
+  // Prototype snapshots predate real authentication; never keep passwords in local state.
+  delete sanitized.password;
   return {
-    ...rawUser,
+    ...sanitized,
     roles,
     activeRole,
+  };
+};
+
+/** Drop any legacy plaintext password before writing the prototype store to localStorage. */
+const withoutPassword = (user: User): User => {
+  const copy = { ...user };
+  delete copy.password;
+  return copy;
+};
+
+const upsertById = <T extends { id: string }>(current: T[], incoming: T[]): T[] => {
+  if (incoming.length === 0) return current;
+  const byId = new Map(current.map((entry) => [entry.id, entry]));
+  for (const entry of incoming) byId.set(entry.id, entry);
+  return Array.from(byId.values());
+};
+
+const isPrototypeRecord = (record: { id: string }) => !isServerRecordId(record.id);
+
+const mapServerPaperStatus = (status: ServerPaper['status']): PaperStatus => {
+  switch (status) {
+    case 'SUBMITTED': return 'Submitted';
+    case 'UNDER_REVIEW': return 'Under Review';
+    case 'REVISION_REQUIRED': return 'Revision Required';
+    case 'ACCEPTED': return 'Accepted';
+    case 'REJECTED': return 'Rejected';
+    case 'CAMERA_READY': return 'Camera Ready';
+    case 'PUBLISHED': return 'Published';
+    case 'WITHDRAWN': return 'Rejected';
+  }
+};
+
+const mapServerPaper = (server: ServerPaper): Paper => ({
+  id: server.id,
+  conferenceId: server.conferenceId,
+  title: server.title,
+  abstract: server.abstract,
+  keywords: server.keywords,
+  track: server.track?.name ?? '',
+  type: server.paperType,
+  authors: server.authors.map((author) => ({
+    name: author.name,
+    email: author.email,
+    affiliation: author.affiliation,
+    country: author.country,
+    isCorresponding: author.isCorresponding,
+  })),
+  authorId: server.authors.find((author) => author.isCorresponding)?.userId ?? '',
+  coiList: [],
+  status: mapServerPaperStatus(server.status),
+  submittedAt: server.submittedAt,
+  updatedAt: server.updatedAt,
+  files: server.files.map((file) => ({
+    name: file.originalFileName,
+    size: file.sizeBytes,
+    uploadedAt: file.createdAt,
+    type:
+      file.kind === 'SUPPLEMENTARY'
+        ? 'supplementary'
+        : file.kind === 'REVISION'
+          ? 'revision'
+          : file.kind === 'CAMERA_READY'
+            ? 'camera-ready'
+            : 'manuscript',
+    version: server.currentVersion,
+  })),
+  versionHistory: server.versions.map((version) => ({
+    version: version.version,
+    status: mapServerPaperStatus(version.status),
+    note: version.note ?? '',
+    timestamp: version.createdAt,
+    fileName: version.files[0]?.originalFileName,
+  })),
+});
+
+const serverFileToApiInput = async (file: File): Promise<PaperManuscriptInput> => {
+  if (file.type !== 'application/pdf') {
+    throw new Error('Only PDF manuscripts are accepted.');
+  }
+  const encoded = await fileToBase64(file);
+  return {
+    originalFileName: file.name,
+    mimeType: 'application/pdf',
+    sizeBytes: file.size,
+    sha256: encoded.sha256,
+    contentBase64: encoded.contentBase64,
+  };
+};
+
+/** Map the authenticated server identity onto the prototype's User shape. */
+const domainUserFromAuth = (authUser: AuthUser, activeRole: UserRole = 'Author'): User => {
+  const roles: UserRole[] = Array.isArray(authUser.systemRoles) && authUser.systemRoles.includes('ADMIN')
+    ? ['Admin']
+    : [];
+  const resolvedRole: UserRole = roles.includes('Admin')
+    ? 'Admin'
+    : ['Author', 'Reviewer', 'Chair'].includes(activeRole)
+      ? activeRole
+      : 'Author';
+  return {
+    id: authUser.id,
+    name: authUser.name,
+    email: authUser.email,
+    roles,
+    activeRole: resolvedRole,
+    affiliation: authUser.affiliation || '',
+    country: authUser.country || '',
+    interests: Array.isArray(authUser.interests) ? authUser.interests : [],
+    orcid: authUser.orcid ?? undefined,
+    bio: authUser.bio ?? undefined,
+    twoFactorEnabled: Boolean(authUser.twoFactorEnabled),
+    emailVerified: Boolean(authUser.emailVerified),
+    avatarUrl: authUser.avatarUrl ?? undefined,
+    coiInstitutions: Array.isArray(authUser.coiInstitutions) ? authUser.coiInstitutions : [],
   };
 };
 
@@ -376,7 +579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (initialStore?.users && Array.isArray(initialStore.users) && initialStore.users.length > 0) {
       return initialStore.users.map((u: any) => sanitizeUser(u)).filter(Boolean) as User[];
     }
-    return SEED_USERS;
+    return SEED_USERS.map(withoutPassword);
   });
 
   const [memberships, setMemberships] = useState<ConferenceMembership[]>(() => initialMemberships);
@@ -385,17 +588,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     Record<string, Partial<Record<ConferenceRole, string>>>
   >(() => initialStore?.lastConferenceByRoleByUser || {});
 
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    let user: User | null;
-    if (initialStore?.currentUser !== undefined) {
-      user = sanitizeUser(initialStore.currentUser);
-    } else {
-      user = SEED_USERS[0]; // default to Author for immediate rich experience
-    }
-    if (!user) return null;
-    const role = resolveRole(user, initialMemberships);
-    return { ...user, activeRole: role };
-  });
+  const [authReady, setAuthReady] = useState(false);
+
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   const [activeConferenceId, setActiveConferenceIdState] = useState<string>(() => {
     const user = currentUser;
@@ -417,12 +612,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [conferences, setConferences] = useState<Conference[]>(() =>
     initialStore?.conferences
-      ? backfillSeedTrackTopics(initialStore.conferences)
+      ? backfillSeedTrackTopics(initialStore.conferences.filter(isPrototypeRecord))
       : SEED_CONFERENCES
   );
 
-  const [papers, setPapers] = useState<Paper[]>(
-    () => initialStore?.papers || SEED_PAPERS
+  const [papers, setPapers] = useState<Paper[]>(() =>
+    (Array.isArray(initialStore?.papers) ? initialStore.papers : SEED_PAPERS).filter(
+      (paper: Paper) => !isServerRecordId(paper.id)
+    )
   );
 
   const [reviewFormConfig, setReviewFormConfig] = useState<ReviewFormConfig>(
@@ -448,8 +645,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => initialStore?.reviews || SEED_REVIEWS
   );
 
-  const [invitations, setInvitations] = useState<ReviewerInvitation[]>(
-    () => initialStore?.invitations || SEED_INVITATIONS
+  const [invitations, setInvitations] = useState<ReviewerInvitation[]>(() =>
+    (Array.isArray(initialStore?.invitations) ? initialStore.invitations : SEED_INVITATIONS).filter(
+      isPrototypeRecord
+    )
   );
 
   const [coAuthorInvitations, setCoAuthorInvitations] = useState<CoAuthorInvitation[]>(
@@ -467,10 +666,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Keep a synchronous mirror of assignments so rapid calls cannot pass limit
   // checks against a render snapshot that has not committed yet.
   const assignmentsRef = useRef<Assignment[]>(assignments);
+  const currentUserRef = useRef<User | null>(currentUser);
+  const membershipsRef = useRef<ConferenceMembership[]>(memberships);
+  const conferencesRef = useRef<Conference[]>(conferences);
 
   useEffect(() => {
     assignmentsRef.current = assignments;
-  }, [assignments]);
+    currentUserRef.current = currentUser;
+    membershipsRef.current = memberships;
+    conferencesRef.current = conferences;
+  }, [assignments, currentUser, memberships, conferences]);
 
   // committee.assignedCount is display state only; assignments are the source
   // of truth. Recompute it whenever assignments, papers, or the roster changes.
@@ -486,8 +691,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => initialStore?.announcements || SEED_ANNOUNCEMENTS
   );
 
-  const [notifications, setNotifications] = useState<AppNotification[]>(
-    () => initialStore?.notifications || SEED_NOTIFICATIONS
+  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
+    (Array.isArray(initialStore?.notifications) ? initialStore.notifications : SEED_NOTIFICATIONS).filter(
+      isPrototypeRecord
+    )
   );
 
   const [emails, setEmails] = useState<OutboxEmail[]>(
@@ -512,24 +719,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     try {
       const payload = {
-        users,
-        currentUser,
+        // Identity and server-owned governance records are never persisted in
+        // localStorage; they are restored from the API on every page load.
+        users: users.map(withoutPassword),
         activeConferenceId,
-        memberships,
+        memberships: memberships.filter(isPrototypeRecord),
         lastConferenceByRoleByUser,
-        conferences,
-        papers,
+        conferences: conferences.filter(isPrototypeRecord),
+        papers: papers.filter(isPrototypeRecord),
         reviewFormConfig,
         bids,
         assignments,
         assignmentConstraints,
         reviews,
-        invitations,
+        invitations: invitations.filter(isPrototypeRecord),
         coAuthorInvitations,
         committee,
         programme,
         announcements,
-        notifications,
+        notifications: notifications.filter(isPrototypeRecord),
         emails,
         auditLogs,
         activityFeed,
@@ -541,7 +749,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [
     users,
-    currentUser,
     activeConferenceId,
     memberships,
     lastConferenceByRoleByUser,
@@ -741,56 +948,232 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const applyAuthUser = (authUser: AuthUser, preferredRole?: UserRole): UserRole => {
+    const available = availableRolesFor(domainUserFromAuth(authUser), memberships);
+    const requested = preferredRole ?? currentUser?.activeRole;
+    const role: UserRole = available.includes('Admin')
+      ? 'Admin'
+      : requested && available.includes(requested)
+        ? requested
+        : available[0] || 'Author';
+    const user = domainUserFromAuth(authUser, role);
+    setUsers((prev) =>
+      prev.some((entry) => entry.id === user.id)
+        ? prev.map((entry) => (entry.id === user.id ? { ...entry, ...user } : entry))
+        : [...prev, user]
+    );
+    selectWorkspace(user, role);
+    return role;
+  };
+
+  const syncAuthUser = (authUser: AuthUser) => {
+    setCurrentUser((prev) => {
+      if (!prev || prev.id !== authUser.id) return prev;
+      return { ...prev, ...domainUserFromAuth(authUser, prev.activeRole) };
+    });
+    setUsers((prev) =>
+      prev.map((entry) =>
+        entry.id === authUser.id
+          ? { ...entry, ...domainUserFromAuth(authUser, entry.activeRole) }
+          : entry
+      )
+    );
+  };
+
+  /**
+   * Synchronizes server-owned Phase 4 data (conference proposals, approvals,
+   * CFP/tracks, memberships, invitations, notifications) into local UI state.
+   * Prototype domain records not yet migrated remain on localStorage.
+   */
+  const syncServerWorkspace = async (userId: string): Promise<void> => {
+    const [{ conferences: serverConferences }, workspace, { papers: serverPapers }] = await Promise.all([
+      listServerConferences(),
+      getServerWorkspace(),
+      listServerPapers(),
+    ]);
+
+    const serverMemberships: ConferenceMembership[] = workspace.memberships.map((entry) => ({
+      id: entry.id,
+      userId,
+      conferenceId: entry.conferenceId,
+      status:
+        entry.status === 'ACTIVE'
+          ? 'Active'
+          : entry.status === 'DECLINED'
+            ? 'Declined'
+            : 'Invited',
+      roles: entry.roles.map((role) =>
+        role === 'CHAIR' ? 'Chair' : role === 'REVIEWER' ? 'Reviewer' : 'Author'
+      ),
+      createdAt: entry.createdAt,
+    }));
+    const mergedMemberships = upsertById(membershipsRef.current, serverMemberships);
+    const mergedConferences = upsertById(
+      conferencesRef.current,
+      serverConferences.map((dto) =>
+        mapServerConference(dto, conferencesRef.current.find((entry) => entry.id === dto.id))
+      )
+    );
+    membershipsRef.current = mergedMemberships;
+    conferencesRef.current = mergedConferences;
+    setConferences(mergedConferences);
+    setMemberships(mergedMemberships);
+    setPapers((prev) => upsertById(prev, serverPapers.map(mapServerPaper)));
+    setInvitations((prev) => upsertById(prev, workspace.invitations.map(mapServerInvitation)));
+    setNotifications((prev) => upsertById(prev, workspace.notifications.map(mapServerNotification)));
+
+    const activeUser = currentUserRef.current;
+    if (activeUser && activeUser.id === userId) {
+      const available = availableRolesFor(activeUser, mergedMemberships);
+      const activeRole = available.includes(activeUser.activeRole)
+        ? activeUser.activeRole
+        : (available[0] ?? 'Author');
+      if (activeRole !== activeUser.activeRole) {
+        const updatedUser = { ...activeUser, activeRole };
+        currentUserRef.current = updatedUser;
+        setCurrentUser(updatedUser);
+      }
+      if (activeRole !== 'Admin') {
+        const list = conferencesForRole(
+          activeUser,
+          activeRole,
+          mergedMemberships,
+          mergedConferences
+        );
+        setActiveConferenceIdState((prev) =>
+          list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? '')
+        );
+      }
+    }
+  };
+
+  const refreshServerWorkspace = async (): Promise<void> => {
+    if (!currentUser) return;
+    try {
+      await syncServerWorkspace(currentUser.id);
+    } catch (error) {
+      addToast(
+        'Workspace Sync Failed',
+        getApiErrorMessage(error, 'Could not refresh server conference data.'),
+        'warning'
+      );
+    }
+  };
+
+  const applyServerConference = (dto: ServerConferenceDto): Conference => {
+    const mapped = mapServerConference(
+      dto,
+      conferencesRef.current.find((entry) => entry.id === dto.id)
+    );
+    const next = upsertById(conferencesRef.current, [mapped]);
+    conferencesRef.current = next;
+    setConferences(next);
+    return mapped;
+  };
+
+  // Restore the signed-in identity from the server session on every page load.
+  // There is no client-side or demo fallback when the session is absent.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await authMe();
+        if (cancelled) return;
+        applyAuthUser(result.user);
+        try {
+          await syncServerWorkspace(result.user.id);
+        } catch (error) {
+          addToast(
+            'Workspace Sync Failed',
+            getApiErrorMessage(error, 'Could not load server conference data.'),
+            'warning'
+          );
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setCurrentUser(null);
+        if (!(error instanceof ApiClientError && error.status === 401)) {
+          addToast(
+            'Session Check Failed',
+            'Could not verify your session with the AICMS service. Please sign in again.',
+            'error'
+          );
+        }
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Authentication & Session
-  const login = (email: string, pass: string) => {
-    const user = users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!user) {
-      return { success: false, error: 'Invalid email or password.' };
-    }
-    if (user.password && user.password !== pass) {
-      return { success: false, error: 'Invalid email or password.' };
-    }
-    if (!user.emailVerified) {
+  const login = async (email: string, pass: string) => {
+    try {
+      const result = await authLogin(email.trim().toLowerCase(), pass);
+      if (result.requiresTwoFactor) {
+        return { success: true, requires2FA: true };
+      }
+      if (!result.user) {
+        return { success: false, error: 'Authentication failed.' };
+      }
+      const role = applyAuthUser(result.user);
+      try {
+        await syncServerWorkspace(result.user.id);
+      } catch (error) {
+        addToast(
+          'Workspace Sync Failed',
+          getApiErrorMessage(error, 'Could not load server conference data.'),
+          'warning'
+        );
+      }
+      recordEvent('LOGIN', `User ${result.user.email} signed into system with role ${role}`, 'login');
+      addToast('Welcome back!', `Logged in as ${result.user.name} (${role})`, 'success');
+      return { success: true, requires2FA: false, role };
+    } catch (error) {
       return {
         success: false,
-        error: 'Email address is not verified. Please check your Mock Email Outbox to verify your account.',
+        error: getApiErrorMessage(error, 'Authentication failed.'),
+        errorCode: error instanceof ApiClientError ? error.code : undefined,
       };
     }
-    if (user.twoFactorEnabled) {
-      return { success: true, requires2FA: true };
-    }
-
-    const role = resolveRole(user, memberships);
-    selectWorkspace(user, role);
-    recordEvent('LOGIN', `User ${user.email} signed into system with role ${role}`, 'login');
-    addToast('Welcome back!', `Logged in as ${user.name} (${role})`, 'success');
-    return { success: true, requires2FA: false, role };
   };
 
-  const verify2FA = (code: string) => {
-    if (code === '000000') {
-      return false; // Error condition specified in requirements!
-    }
-    return true;
-  };
-
-  const demoLogin = (email: string, preferredRole?: UserRole) => {
-    const user = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-    if (user) {
-      const heldRoles = availableRolesFor(user, memberships);
-      const role =
-        preferredRole && heldRoles.includes(preferredRole)
-          ? preferredRole
-          : resolveRole(user, memberships);
-      selectWorkspace(user, role);
-      recordEvent('LOGIN', `Switched session to ${user.name} (${role})`, 'login');
-      addToast('Switched Persona', `Active user: ${user.name} [${role}]`, 'info');
+  const verify2FA = async (input: TwoFactorVerifyInput) => {
+    try {
+      const result = await authVerifyTwoFactor(input);
+      const role = applyAuthUser(result.user);
+      try {
+        await syncServerWorkspace(result.user.id);
+      } catch (error) {
+        addToast(
+          'Workspace Sync Failed',
+          getApiErrorMessage(error, 'Could not load server conference data.'),
+          'warning'
+        );
+      }
+      addToast('2FA Verified', 'Identity authenticated successfully.', 'success');
+      return { success: true, role };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Verification failed.') };
     }
   };
 
-  const logout = () => {
-    if (currentUser) {
-      recordEvent('LOGOUT', `User ${currentUser.email} logged out of session`, 'login');
+  const logout = async () => {
+    const actor = currentUser;
+    try {
+      await authLogout();
+    } catch (error) {
+      addToast(
+        'Sign Out Warning',
+        getApiErrorMessage(error, 'Could not confirm sign-out with the server.'),
+        'warning'
+      );
+    }
+    if (actor) {
+      recordEvent('LOGOUT', `User ${actor.email} logged out of session`, 'login');
     }
     setCurrentUser(null);
     addToast('Logged Out', 'Your session has ended successfully.', 'info');
@@ -807,186 +1190,313 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast('Role Switched', `Active workspace changed to ${newRole}.`, 'info');
   };
 
-  const registerUser = (
+  const registerUser = async (
     name: string,
     email: string,
+    password: string,
     affiliation: string,
     country: string,
     interests: string[]
-  ) => {
-    const now = new Date().toISOString();
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const result = await authRegister({
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password,
+        affiliation: affiliation.trim(),
+        country: country.trim(),
+        interests,
+      });
+      const normalizedEmail = result.user.email.toLowerCase();
+      const now = new Date().toISOString();
+      const newUser = domainUserFromAuth(result.user);
 
-    const newUser: User = {
-      id: `user-${Date.now()}`,
-      name,
-      email,
-      password: 'password',
-      roles: [],
-      activeRole: 'Author',
-      affiliation,
-      country,
-      interests,
-      twoFactorEnabled: false,
-      emailVerified: false,
-    };
+      // Keep the server-created identity in the prototype directory so
+      // co-author lookup and admin views can resolve the account.
+      setUsers((prev) =>
+        prev.some((entry) => entry.id === newUser.id) ? prev : [...prev, newUser]
+      );
 
-    setUsers((prev) => [...prev, newUser]);
-
-    // Standard author verification email
-    const verificationEmail: OutboxEmail = {
-      id: `mail-${Date.now()}`,
-      to: email,
-      subject: 'Verify your AICMS Account',
-      body: `Dear ${name},\n\nThank you for registering on AICMS. Please click the verification link below to activate your Author account.`,
-      actionUrl: `#/verify-email?email=${encodeURIComponent(email)}`,
-      actionText: 'Activate My Account',
-      sentAt: now,
-      type: 'verification',
-    };
-    setEmails((prev) => [verificationEmail, ...prev]);
-
-    // Co-author invitations: when a person registers with an e-mail address that
-    // was listed as a co-author, link the account to those papers and make them
-    // an Author in each of those conferences.
-    const pendingCoAuthor = coAuthorInvitations.filter(
-      (inv) => inv.status === 'Pending' && inv.email.toLowerCase() === email.trim().toLowerCase()
-    );
-    if (pendingCoAuthor.length > 0) {
-      const linkedNotifications: AppNotification[] = [];
-      pendingCoAuthor.forEach((inv, idx) => {
-        addRoleToMembership(newUser.id, inv.conferenceId, 'Author');
-        linkedNotifications.push({
-          id: `notif-${Date.now()}-coreg-${idx}`,
-          userId: newUser.id,
-          title: `Linked to paper ${inv.paperId}`,
-          message: `You are listed as a co-author of paper ${inv.paperId}. It now appears on your Author dashboard.`,
-          link: `/author/papers/${inv.paperId}`,
-          read: false,
-          createdAt: now,
-          type: 'submission',
-          conferenceId: inv.conferenceId,
-        });
-        if (inv.invitedBy) {
+      // Co-author invitations: when a person registers with an e-mail address that
+      // was listed as a co-author, link the account to those papers and make them
+      // an Author in each of those conferences.
+      const pendingCoAuthor = coAuthorInvitations.filter(
+        (inv) => inv.status === 'Pending' && inv.email.toLowerCase() === normalizedEmail
+      );
+      if (pendingCoAuthor.length > 0) {
+        const linkedNotifications: AppNotification[] = [];
+        pendingCoAuthor.forEach((inv, idx) => {
+          addRoleToMembership(newUser.id, inv.conferenceId, 'Author');
           linkedNotifications.push({
-            id: `notif-${Date.now()}-coreg-sub-${idx}`,
-            userId: inv.invitedBy,
-            title: `Co-author registered: ${inv.paperId}`,
-            message: `${name} (${email}) created an account and is now linked to paper ${inv.paperId}.`,
+            id: `notif-${Date.now()}-coreg-${idx}`,
+            userId: newUser.id,
+            title: `Linked to paper ${inv.paperId}`,
+            message: `You are listed as a co-author of paper ${inv.paperId}. It now appears on your Author dashboard.`,
             link: `/author/papers/${inv.paperId}`,
             read: false,
             createdAt: now,
             type: 'submission',
             conferenceId: inv.conferenceId,
           });
-        }
-      });
-      setCoAuthorInvitations((prev) =>
-        prev.map((inv) =>
-          pendingCoAuthor.some((p) => p.id === inv.id)
-            ? { ...inv, status: 'Registered' as const, registeredAt: now }
-            : inv
+          if (inv.invitedBy) {
+            linkedNotifications.push({
+              id: `notif-${Date.now()}-coreg-sub-${idx}`,
+              userId: inv.invitedBy,
+              title: `Co-author registered: ${inv.paperId}`,
+              message: `${newUser.name} (${normalizedEmail}) created an account and is now linked to paper ${inv.paperId}.`,
+              link: `/author/papers/${inv.paperId}`,
+              read: false,
+              createdAt: now,
+              type: 'submission',
+              conferenceId: inv.conferenceId,
+            });
+          }
+        });
+        setCoAuthorInvitations((prev) =>
+          prev.map((inv) =>
+            pendingCoAuthor.some((p) => p.id === inv.id)
+              ? { ...inv, status: 'Registered' as const, registeredAt: now }
+              : inv
+          )
+        );
+        // Fetch the remaining details from the new account into the paper.
+        setPapers((prev) =>
+          prev.map((paper) => {
+            if (!pendingCoAuthor.some((inv) => inv.paperId === paper.id)) return paper;
+            return {
+              ...paper,
+              authors: paper.authors.map((a) =>
+                a.email.toLowerCase() === normalizedEmail
+                  ? {
+                      ...a,
+                      name: newUser.name,
+                      affiliation: newUser.affiliation,
+                      country: newUser.country,
+                    }
+                  : a
+              ),
+            };
+          })
+        );
+        setNotifications((prev) => [...linkedNotifications, ...prev]);
+      }
+
+      recordEvent(
+        'REGISTER',
+        `New user registered: ${result.user.email} (${affiliation})`,
+        'submission'
+      );
+      addToast(
+        'Account Created',
+        'Check your inbox for a verification link to activate your account.',
+        'success'
+      );
+      if (pendingCoAuthor.length > 0) {
+        addToast(
+          'Co-author Papers Linked',
+          `${pendingCoAuthor.length} paper(s) listing you as co-author were linked to your new account.`,
+          'info'
+        );
+      }
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Registration failed.') };
+    }
+  };
+
+  const verifyEmailToken = async (token: string) => {
+    try {
+      const result = await authVerifyEmail(token);
+      setUsers((prev) =>
+        prev.map((entry) =>
+          entry.id === result.user.id
+            ? { ...entry, ...domainUserFromAuth(result.user, entry.activeRole) }
+            : entry
         )
       );
-      // Fetch the remaining details from the new account into the paper.
-      setPapers((prev) =>
-        prev.map((paper) => {
-          if (!pendingCoAuthor.some((inv) => inv.paperId === paper.id)) return paper;
-          return {
-            ...paper,
-            authors: paper.authors.map((a) =>
-              a.email.toLowerCase() === email.trim().toLowerCase()
-                ? { ...a, name, affiliation, country }
-                : a
-            ),
-          };
-        })
-      );
-      setNotifications((prev) => [...linkedNotifications, ...prev]);
-    }
-
-    recordEvent('REGISTER', `New user registered: ${email} (${affiliation})`, 'submission');
-    addToast('Account Created', 'A verification email has been dispatched to your Mock Outbox.', 'success');
-    if (pendingCoAuthor.length > 0) {
       addToast(
-        'Co-author Papers Linked',
-        `${pendingCoAuthor.length} paper(s) listing you as co-author were linked to your new account.`,
+        'Email Verified',
+        'Your account is now activated. You may proceed to sign in.',
+        'success'
+      );
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Verification failed.') };
+    }
+  };
+
+  const resendVerificationEmail = async (email: string) => {
+    try {
+      await authResendVerification(email.trim().toLowerCase());
+      addToast(
+        'Verification E-mail Sent',
+        'If that account exists and is not yet verified, a new verification link has been sent.',
         'info'
       );
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: getApiErrorMessage(error, 'Could not resend the verification e-mail.'),
+      };
     }
   };
 
-  const verifyEmailToken = (email: string) => {
-    setUsers((prev) =>
-      prev.map((u) => (u.email.toLowerCase() === email.toLowerCase() ? { ...u, emailVerified: true } : u))
-    );
-    addToast('Email Verified', 'Your account is now activated. You may proceed to login.', 'success');
+  const requestPasswordReset = async (email: string) => {
+    try {
+      await authForgotPassword(email.trim().toLowerCase());
+      addToast(
+        'Reset Link Requested',
+        'If an account exists for that e-mail address, a password reset link has been sent.',
+        'success'
+      );
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: getApiErrorMessage(error, 'Could not request a password reset.'),
+      };
+    }
   };
 
-  const resetPassword = (email: string, newPassword: string): { success: boolean; error?: string } => {
-    const targetEmail = email.trim().toLowerCase();
-    const match = users.find((u) => u.email.toLowerCase() === targetEmail) || users[0];
-    if (!match) {
-      return { success: false, error: 'No matching account found.' };
+  const resetPassword = async (token: string, newPassword: string) => {
+    try {
+      await authResetPassword(token, newPassword);
+      addToast(
+        'Password Reset Complete',
+        'Your old credentials have been invalidated. Please sign in with your new password.',
+        'success'
+      );
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Unable to reset password.') };
     }
-    setUsers((prev) =>
-      prev.map((u) => (u.id === match.id ? { ...u, password: newPassword } : u))
-    );
-    if (currentUser && currentUser.id === match.id) {
-      setCurrentUser({ ...currentUser, password: newPassword });
-    }
-    recordEvent('PASSWORD_RESET', `Password updated for ${match.email}; prior credentials invalidated.`, 'login');
-    addToast('Password Reset Complete', 'Your old credentials have been invalidated. Please sign in.', 'success');
-    return { success: true };
   };
 
-  const changePassword = (currentPassword: string, newPassword: string): { success: boolean; error?: string } => {
+  const changePassword = async (currentPassword: string, newPassword: string) => {
     if (!currentUser) {
       return { success: false, error: 'You must be signed in to change your password.' };
     }
-    if (currentUser.password && currentUser.password !== currentPassword) {
-      return { success: false, error: 'Current password is incorrect.' };
+    try {
+      await authChangePassword(currentPassword, newPassword);
+      recordEvent('CHANGE_PASSWORD', `User ${currentUser.email} updated account password`, 'login');
+      addToast('Password Changed', 'Your account password has been updated.', 'success');
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Unable to change password.') };
     }
-    const updatedUser: User = { ...currentUser, password: newPassword };
-    setCurrentUser(updatedUser);
-    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
-    recordEvent('CHANGE_PASSWORD', `User ${updatedUser.email} updated account password`, 'login');
-    addToast('Password Changed', 'Your account password has been updated.', 'success');
-    return { success: true };
   };
 
-  const updateUserProfile = (updates: Partial<User>) => {
-    if (!currentUser) return;
-    const updatedUser: User = { ...currentUser, ...updates };
-    setCurrentUser(updatedUser);
-    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
-    // Sync committee profile if user is on committee
-    setCommittee((prev) =>
-      prev.map((c) =>
-        c.userId === updatedUser.id || c.email.toLowerCase() === updatedUser.email.toLowerCase()
-          ? {
-              ...c,
-              name: updatedUser.name,
-              affiliation: updatedUser.affiliation,
-              topics: updatedUser.interests.length > 0 ? updatedUser.interests : c.topics,
-            }
-          : c
-      )
-    );
-    recordEvent('UPDATE_PROFILE', `Profile details updated for ${updatedUser.email}`, 'submission');
-    addToast('Profile Saved', 'Your profile and preferences have been updated.', 'success');
+  const updateUserProfile = async (updates: Partial<User>) => {
+    if (!currentUser) {
+      return { success: false, error: 'You must be signed in to update your profile.' };
+    }
+    const patch: UpdateProfileInput = {};
+    if (updates.name !== undefined) patch.name = updates.name;
+    if (updates.affiliation !== undefined) patch.affiliation = updates.affiliation;
+    if (updates.country !== undefined) patch.country = updates.country;
+    if (updates.interests !== undefined) patch.interests = updates.interests;
+    if (updates.coiInstitutions !== undefined) patch.coiInstitutions = updates.coiInstitutions;
+    if (updates.orcid !== undefined) patch.orcid = updates.orcid ?? null;
+    if (updates.bio !== undefined) patch.bio = updates.bio ?? null;
+    if (updates.avatarUrl !== undefined) patch.avatarUrl = updates.avatarUrl ?? null;
+    try {
+      const result = await authUpdateMe(patch);
+      syncAuthUser(result.user);
+      const updatedUser = domainUserFromAuth(result.user, currentUser.activeRole);
+      // Sync committee profile if user is on committee
+      setCommittee((prev) =>
+        prev.map((c) =>
+          c.userId === updatedUser.id || c.email.toLowerCase() === updatedUser.email.toLowerCase()
+            ? {
+                ...c,
+                name: updatedUser.name,
+                affiliation: updatedUser.affiliation,
+                topics: updatedUser.interests.length > 0 ? updatedUser.interests : c.topics,
+              }
+            : c
+        )
+      );
+      recordEvent('UPDATE_PROFILE', `Profile details updated for ${updatedUser.email}`, 'submission');
+      addToast('Profile Saved', 'Your profile and preferences have been updated.', 'success');
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: getApiErrorMessage(error, 'Unable to update profile.') };
+    }
   };
 
-  const toggle2FA = (enabled: boolean) => {
-    if (!currentUser) return;
-    const updatedUser: User = { ...currentUser, twoFactorEnabled: enabled };
-    setCurrentUser(updatedUser);
-    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
-    recordEvent('TOGGLE_2FA', `Two-factor authentication ${enabled ? 'enabled' : 'disabled'} for ${updatedUser.email}`, 'login');
-    addToast(
-      enabled ? '2FA Enabled' : '2FA Disabled',
-      enabled ? 'A verification code will be required on your next sign-in.' : 'Two-factor verification turned off.',
-      enabled ? 'success' : 'warning'
-    );
+  const startTwoFactorSetup = async () => {
+    try {
+      const result = await authSetupTwoFactor();
+      return { success: true, secret: result.secret, otpauthUri: result.otpauthUri };
+    } catch (error) {
+      return {
+        success: false,
+        error: getApiErrorMessage(error, 'Could not start two-factor setup.'),
+      };
+    }
+  };
+
+  const enableTwoFactor = async (code: string) => {
+    if (!currentUser) {
+      return { success: false, error: 'You must be signed in to enable two-factor authentication.' };
+    }
+    try {
+      const result = await authEnableTwoFactor(code);
+      setCurrentUser((prev) => (prev ? { ...prev, twoFactorEnabled: true } : prev));
+      setUsers((prev) =>
+        prev.map((entry) =>
+          entry.id === currentUser.id ? { ...entry, twoFactorEnabled: true } : entry
+        )
+      );
+      recordEvent(
+        'TOGGLE_2FA',
+        `Two-factor authentication enabled for ${currentUser.email}`,
+        'login'
+      );
+      addToast(
+        '2FA Enabled',
+        'A verification code will be required at every sign-in. Store your recovery codes safely.',
+        'success'
+      );
+      return { success: true, recoveryCodes: result.recoveryCodes };
+    } catch (error) {
+      return {
+        success: false,
+        error: getApiErrorMessage(error, 'Could not enable two-factor authentication.'),
+      };
+    }
+  };
+
+  const disableTwoFactor = async (password: string, code: string) => {
+    if (!currentUser) {
+      return { success: false, error: 'You must be signed in to disable two-factor authentication.' };
+    }
+    try {
+      await authDisableTwoFactor(password, code);
+      setCurrentUser((prev) => (prev ? { ...prev, twoFactorEnabled: false } : prev));
+      setUsers((prev) =>
+        prev.map((entry) =>
+          entry.id === currentUser.id ? { ...entry, twoFactorEnabled: false } : entry
+        )
+      );
+      recordEvent(
+        'TOGGLE_2FA',
+        `Two-factor authentication disabled for ${currentUser.email}`,
+        'login'
+      );
+      addToast(
+        '2FA Disabled',
+        'Two-factor verification is turned off. Other sessions were signed out.',
+        'warning'
+      );
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: getApiErrorMessage(error, 'Could not disable two-factor authentication.'),
+      };
+    }
   };
 
   const setActiveConferenceId = (id: string) => {
@@ -1017,7 +1527,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast('Conference Selected', `Active context: ${conf.name}`, 'info');
   };
 
-  // Submit Paper
+  // Submit Paper (server-backed for real conference UUIDs)
   const submitPaper = async (
     data: Partial<Paper> & {
       manuscriptFile: { name: string; size: number };
@@ -1025,6 +1535,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supplementaryFiles?: { name: string; size: number }[];
     }
   ): Promise<string> => {
+    const targetConferenceId =
+      data.conferenceId || activeConferenceId;
+    if (isServerRecordId(targetConferenceId)) {
+      if (!data.sourceFile) {
+        addToast('PDF Required', 'Select a manuscript PDF before submitting.', 'error');
+        return '';
+      }
+      const targetConf = conferences.find((c) => c.id === targetConferenceId);
+      if (!targetConf) {
+        addToast('Conference Not Available', 'Select a server-backed conference before submitting.', 'error');
+        return '';
+      }
+      if (!currentUser) {
+        addToast('Sign In Required', 'Sign in before submitting a paper.', 'error');
+        return '';
+      }
+      try {
+        const manuscript = await serverFileToApiInput(data.sourceFile);
+        const authors = (data.authors && data.authors.length > 0
+          ? data.authors
+          : [{
+              name: currentUser.name,
+              email: currentUser.email,
+              affiliation: currentUser.affiliation,
+              country: currentUser.country,
+              isCorresponding: true,
+            }]
+        ).map((author) => ({
+          name: author.name,
+          email: author.email,
+          affiliation: author.affiliation,
+          country: author.country,
+          isCorresponding: author.isCorresponding,
+        }));
+        const trackId = targetConf.cfp?.tracks?.length
+          ? undefined
+          : undefined;
+        const { paper } = await submitServerPaper({
+          conferenceId: targetConferenceId,
+          ...(trackId ? { trackId } : {}),
+          title: data.title || 'Untitled Manuscript',
+          abstract: data.abstract || '',
+          keywords: data.keywords || [],
+          paperType: data.type || 'Full Paper',
+          authors,
+          coiInstitutions: data.coiList,
+          manuscript,
+        });
+        const mapped = mapServerPaper(paper);
+        setPapers((prev) => upsertById(prev, [mapped]));
+        await refreshServerWorkspace();
+        recordEvent('SUBMIT_PAPER', `Author submitted ${paper.reference}: "${paper.title}"`, 'submission', paper.id, targetConferenceId);
+        addToast('Paper Submitted', `Assigned reference ID ${paper.reference}.`, 'success');
+        return paper.id;
+      } catch (error) {
+        addToast('Paper Submission Failed', getApiErrorMessage(error, 'Could not submit the manuscript.'), 'error');
+        return '';
+      }
+    }
+
     const maxNumericId = papers.reduce((max, p) => {
       const match = /^P-(\d+)$/i.exec(p.id);
       if (!match) return max;
@@ -1036,7 +1606,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const authorUser = currentUser || users[0];
     const targetConf =
       conferences.find((c) => c.id === (data.conferenceId || activeConferenceId)) || activeConference;
-    const targetConferenceId = targetConf.id;
     if (!targetConferenceId) {
       addToast('Submission Unavailable', 'Select a conference before submitting a paper.', 'error');
       return '';
@@ -1318,6 +1887,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = papers.find((p) => p.id === paperId);
     if (!target) return { success: false, error: 'Paper not found.' };
 
+    if (isServerRecordId(paperId)) {
+      try {
+        let manuscript: PaperManuscriptInput | undefined;
+        if (updates.sourceFile) manuscript = await serverFileToApiInput(updates.sourceFile);
+        const trackId = target.track
+          ? conferences
+              .find((conference) => conference.id === target.conferenceId)
+              ?.cfp?.tracks.includes(target.track)
+            ? undefined
+            : undefined
+          : undefined;
+        const { paper } = await updateServerSubmission(paperId, {
+          ...(updates.title !== undefined ? { title: updates.title } : {}),
+          ...(updates.abstract !== undefined ? { abstract: updates.abstract } : {}),
+          ...(updates.keywords !== undefined ? { keywords: updates.keywords } : {}),
+          ...(updates.type !== undefined ? { paperType: updates.type } : {}),
+          ...(trackId ? { trackId } : {}),
+          ...(manuscript ? { manuscript } : {}),
+        });
+        setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
+        await refreshServerWorkspace();
+        addToast('Submission Updated', 'Your server-backed submission was updated.', 'success');
+        return { success: true };
+      } catch (error) {
+        const message = getApiErrorMessage(error, 'Could not update the submission.');
+        addToast('Update Failed', message, 'error');
+        return { success: false, error: message };
+      }
+    }
+
     const isOwner =
       Boolean(currentUser) &&
       (target.authorId === currentUser!.id ||
@@ -1433,9 +2032,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const withdrawPaper = (paperId: string) => {
+  const withdrawPaper = async (paperId: string) => {
     const target = papers.find((p) => p.id === paperId);
     if (!target) return;
+    if (isServerRecordId(paperId)) {
+      try {
+        const { paper } = await withdrawServerPaper(paperId);
+        setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
+        addToast('Submission Withdrawn', `Paper ${paper.reference} was withdrawn.`, 'info');
+      } catch (error) {
+        addToast('Withdrawal Failed', getApiErrorMessage(error, 'Could not withdraw the submission.'), 'error');
+      }
+      return;
+    }
     setPapers((prev) => prev.filter((p) => p.id !== paperId));
     const nextAssignments = assignmentsRef.current.filter((a) => a.paperId !== paperId);
     assignmentsRef.current = nextAssignments;
@@ -1450,6 +2059,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     file: { name: string; size: number; sourceFile?: File },
     notes?: string
   ) => {
+    if (isServerRecordId(paperId)) {
+      if (!file.sourceFile) {
+        addToast('PDF Required', 'Select the revised manuscript PDF before uploading.', 'error');
+        return;
+      }
+      try {
+        const manuscript = await serverFileToApiInput(file.sourceFile);
+        const { paper } = await reviseServerPaper(paperId, manuscript, notes);
+        setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
+        await refreshServerWorkspace();
+        addToast('Revision Submitted', `Revision uploaded for ${paper.reference}.`, 'success');
+      } catch (error) {
+        addToast('Revision Failed', getApiErrorMessage(error, 'Could not submit the revision.'), 'error');
+      }
+      return;
+    }
+
     const now = new Date().toISOString();
     const targetPaper = papers.find((p) => p.id === paperId);
     if (!targetPaper) return;
@@ -1569,7 +2195,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Camera-Ready Upload
-  const uploadCameraReady = (paperId: string, file: { name: string; size: number }) => {
+  const uploadCameraReady = async (
+    paperId: string,
+    file: { name: string; size: number; sourceFile?: File }
+  ) => {
+    if (isServerRecordId(paperId)) {
+      if (!file.sourceFile) {
+        addToast('PDF Required', 'Select the final camera-ready PDF before uploading.', 'error');
+        return;
+      }
+      try {
+        const manuscript = await serverFileToApiInput(file.sourceFile);
+        const { paper } = await uploadServerCameraReady(paperId, manuscript);
+        setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
+        addToast('Camera-Ready Uploaded', `Final paper ${paper.reference} is now camera-ready.`, 'success');
+      } catch (error) {
+        addToast(
+          'Camera-Ready Upload Failed',
+          getApiErrorMessage(error, 'Could not upload the camera-ready PDF.'),
+          'error'
+        );
+      }
+      return;
+    }
+
     const now = new Date().toISOString();
     const targetPaper = papers.find((p) => p.id === paperId);
 
@@ -2028,8 +2677,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  // Chair CFP Configuration
-  const updateCFP = (conferenceId: string, cfp: CallForPapers): { success: boolean; error?: string } => {
+  // Chair CFP Configuration (server-enforced Chair authorization)
+  const updateCFP = async (
+    conferenceId: string,
+    cfp: CallForPapers
+  ): Promise<{ success: boolean; error?: string }> => {
     // Validate chronological deadline ordering
     const { submission, bidding, review, notification, cameraReady } = cfp.deadlines;
     const dSub = new Date(submission).getTime();
@@ -2045,13 +2697,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
-    setConferences((prev) =>
-      prev.map((c) => (c.id === conferenceId ? { ...c, cfp: { ...cfp, published: true } } : c))
-    );
-
-    recordEvent('UPDATE_CFP', `Chair published updated Call for Papers for ${conferenceId}`, 'submission');
-    addToast('CFP Published', 'Updated tracks, deadlines, and submission rules published to Author portal.', 'success');
-    return { success: true };
+    try {
+      const { conference } = await updateServerCfp(conferenceId, {
+        tracks: cfp.tracks,
+        cfp: {
+          guidelines: cfp.guidelines,
+          deadlines: cfp.deadlines,
+          rules: cfp.rules,
+        },
+      });
+      applyServerConference(conference);
+      await refreshServerWorkspace();
+      recordEvent('UPDATE_CFP', `Chair published updated Call for Papers for ${conference.acronym}`, 'submission', conferenceId, conferenceId);
+      addToast('CFP Published', 'Updated tracks, deadlines, and submission rules published to Author portal.', 'success');
+      return { success: true };
+    } catch (error) {
+      const message = getApiErrorMessage(error, 'Could not publish the Call for Papers.');
+      addToast('CFP Publication Failed', message, 'error');
+      return { success: false, error: message };
+    }
   };
 
   const updateReviewFormConfig = (config: ReviewFormConfig) => {
@@ -2232,214 +2896,161 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast('Shortlist Saved', `${paperIds.length} paper(s) pinned to official decision shortlist.`, 'success');
   };
 
-  // Conference Creation (any non-Admin user; holds no Chair role until approved)
-  const createConference = (
+  // Conference Creation (server-enforced; no Chair role until Admin approval)
+  const createConference = async (
     confData: Omit<Conference, 'id' | 'chairId' | 'status' | 'requesterId'>
-  ): Conference | null => {
+  ): Promise<Conference | null> => {
     const requester = currentUser;
     if (!requester || requester.roles.includes('Admin')) {
       addToast('Not Available', 'Administrators cannot create conference proposals.', 'error');
       return null;
     }
-    const newId = `conf-${confData.acronym.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-4)}`;
-    const now = new Date().toISOString();
 
-    const newConf: Conference = {
-      ...confData,
-      id: newId,
-      requesterId: requester.id,
-      chairId: undefined,
-      chairName: undefined,
-      chairEmail: undefined,
-      status: 'Pending Approval',
-      submittedAt: now,
-      cfp: confData.cfp
-        ? { ...confData.cfp, conferenceId: newId }
-        : {
-            conferenceId: newId,
-            tracks: ['Artificial Intelligence', 'Software Engineering', 'Security & Networks'],
-            deadlines: {
-              submission: '2026-12-01',
-              bidding: '2026-12-07',
-              review: '2026-12-18',
-              notification: '2026-12-28',
-              cameraReady: '2027-01-10',
-            },
-            rules: {
-              allowedFileTypes: ['application/pdf'],
-              maxFileSizeBytes: 15 * 1024 * 1024,
-              maxAuthors: 6,
-              paperTypes: ['Full Paper', 'Short Paper'],
-              formattingInstructions: 'IEEE 2-column formatting.',
-            },
-            guidelines: 'Double-blind peer review.',
-            published: false,
-          },
-    };
-
-    setConferences((prev) => [newConf, ...prev]);
-    // No active conference change and no membership/role grant: the creator is
-    // not Chair while the proposal is Pending Approval.
-
-    // Notify System Administrator
-    const admin = users.find((u) => u.roles.includes('Admin'));
-    if (admin) {
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}-conf-pending`,
-          userId: admin.id,
-          title: 'New Conference Awaiting Administrator Approval',
-          message: `${newConf.name} (${newConf.acronym}) has been submitted by ${requester.name} and requires verification.`,
-          link: '/admin/conferences',
-          read: false,
-          createdAt: now,
-          type: 'system',
-          conferenceId: newId,
-        },
-        ...prev,
-      ]);
+    try {
+      const { conference } = await createServerConference({
+        name: confData.name,
+        acronym: confData.acronym,
+        description: confData.description,
+        venue: confData.venue,
+        website: confData.website,
+        contactEmail: confData.contactEmail,
+        year: confData.year,
+        dates: confData.dates,
+        tracks: confData.cfp?.tracks ?? [],
+        ...(confData.cfp
+          ? {
+              cfp: {
+                guidelines: confData.cfp.guidelines,
+                deadlines: confData.cfp.deadlines,
+                rules: confData.cfp.rules,
+              },
+            }
+          : {}),
+      });
+      const newConf = applyServerConference(conference);
+      await refreshServerWorkspace();
+      recordEvent(
+        'CREATE_CONFERENCE_PENDING',
+        `Conference proposal ${newConf.name} (${newConf.acronym}) submitted for Admin Approval`,
+        'submission',
+        newConf.id,
+        newConf.id
+      );
+      addToast(
+        'Conference Proposal Submitted',
+        `${newConf.acronym} has been created and is awaiting Administrator approval.`,
+        'info'
+      );
+      return newConf;
+    } catch (error) {
+      addToast(
+        'Conference Proposal Failed',
+        getApiErrorMessage(error, 'Could not submit the conference proposal.'),
+        'error'
+      );
+      return null;
     }
-
-    // Email to Admin in Mock Outbox
-    setEmails((prev) => [
-      {
-        id: `mail-${Date.now()}-conf-adm`,
-        to: 'admin@aicms.org',
-        subject: `[AICMS] New Conference Proposal Submitted: ${newConf.acronym}`,
-        body: `Dear Administrator,\n\nA new conference proposal has been submitted by ${requester.name} (${requester.email}):\n\nConference: ${newConf.name} (${newConf.acronym})\nVenue: ${newConf.venue}\nDates: ${newConf.dates}\nWebsite: ${newConf.website}\n\nPlease review and approve this conference proposal in the Admin Conference Approvals portal.`,
-        actionUrl: '#/admin/conferences',
-        actionText: 'Review Conference Proposal',
-        sentAt: now,
-        type: 'system',
-        conferenceId: newId,
-      },
-      ...prev,
-    ]);
-
-    recordEvent(
-      'CREATE_CONFERENCE_PENDING',
-      `Conference proposal ${newConf.name} (${newConf.acronym}) submitted for Admin Approval`,
-      'submission',
-      newId,
-      newId
-    );
-    addToast(
-      'Conference Proposal Submitted',
-      `${newConf.acronym} has been created and is awaiting Administrator approval.`,
-      'info'
-    );
-    return newConf;
   };
 
-  // Reviewer Invitation
-  const inviteReviewer = (email: string, name?: string): { token: string } => {
+  // Reviewer Invitation (server sends the real e-mail with an opaque token)
+  const inviteReviewer = async (
+    email: string,
+    name?: string
+  ): Promise<{ token: string; sent: boolean }> => {
     if (!activeConferenceId) {
       addToast('Conference Required', 'Select a conference before inviting reviewers.', 'error');
-      return { token: '' };
+      return { token: '', sent: false };
     }
-    const token = `tok-${email.split('@')[0]}-${Date.now().toString(36)}`;
-    const now = new Date().toISOString();
-    const conferenceId = activeConferenceId;
-
-    const newInv: ReviewerInvitation = {
-      id: `inv-${Date.now()}`,
-      token,
-      email,
-      name: name || email.split('@')[0],
-      conferenceId,
-      status: 'Pending',
-      invitedBy: currentUser?.id || 'user-chair',
-      invitedAt: now,
-    };
-
-    setInvitations((prev) => [newInv, ...prev]);
-
-    // Record an Invited membership only when the invitee has an account and no
-    // Active membership in this conference yet.
-    const invitee = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-    if (invitee) {
-      setMemberships((prev) => {
-        const existing = prev.find(
-          (m) => m.userId === invitee.id && m.conferenceId === conferenceId
-        );
-        if (existing) {
-          if (existing.status === 'Active') return prev;
-          return prev.map((m) =>
-            m.id === existing.id
-              ? {
-                  ...m,
-                  status: 'Invited' as MembershipStatus,
-                  roles: m.roles.includes('Reviewer')
-                    ? m.roles
-                    : ([...m.roles, 'Reviewer'] as ConferenceRole[]),
-                }
-              : m
-          );
-        }
-        return [
-          ...prev,
-          {
-            id: `mem-${invitee.id}-${conferenceId}`,
-            userId: invitee.id,
-            conferenceId,
-            roles: ['Reviewer'] as ConferenceRole[],
-            status: 'Invited' as MembershipStatus,
-            createdAt: now,
-          },
-        ];
+    try {
+      const { invitation } = await inviteServerReviewer(activeConferenceId, {
+        email: email.trim(),
+        ...(name?.trim() ? { name: name.trim() } : {}),
       });
+      await refreshServerWorkspace();
+      recordEvent(
+        'INVITE_REVIEWER',
+        `Dispatched reviewer invitation to ${invitation.email}`,
+        'assignment',
+        invitation.id,
+        activeConferenceId
+      );
+      addToast(
+        'Invitation Sent',
+        `A real invitation e-mail was dispatched to ${invitation.email}.`,
+        'success'
+      );
+      return { token: '', sent: true };
+    } catch (error) {
+      addToast(
+        'Invitation Failed',
+        getApiErrorMessage(error, 'Could not dispatch the reviewer invitation.'),
+        'error'
+      );
+      return { token: '', sent: false };
     }
-
-    // Also add to committee list as Invited
-    const committeeEntry: CommitteeMember = {
-      id: `com-${Date.now()}`,
-      name: name || email.split('@')[0],
-      email,
-      affiliation: 'Invited Expert',
-      conferenceId,
-      role: 'Reviewer',
-      status: 'Invited',
-      assignedCount: 0,
-      completedReviews: 0,
-      topics: ['Artificial Intelligence & Machine Learning'],
-      coiInstitutions: [],
-    };
-    setCommittee((prev) => [committeeEntry, ...prev]);
-
-    // Generate outbox email with working invitation link
-    const mail: OutboxEmail = {
-      id: `mail-${Date.now()}`,
-      to: email,
-      subject: `Invitation to Program Committee — ${activeConference.name}`,
-      body: `Dear ${name || 'Colleague'},\n\nYou have been cordially invited by Conference Chair ${currentUser?.name || 'the Conference Chair'} to join the Program Committee for ${activeConference.name} (${activeConference.acronym}).\n\nPlease use the link below to accept or decline this invitation.`,
-      actionUrl: `#/invite/${token}`,
-      actionText: 'Review Invitation Details',
-      sentAt: now,
-      type: 'invitation',
-      conferenceId,
-    };
-    setEmails((prev) => [mail, ...prev]);
-
-    recordEvent(
-      'INVITE_REVIEWER',
-      `Dispatched invitation token ${token} to ${email}`,
-      'assignment',
-      undefined,
-      conferenceId
-    );
-    addToast(
-      'Invitation Sent',
-      `Invitation link generated and dispatched to ${email} (viewable in Outbox).`,
-      'success'
-    );
-
-    return { token };
   };
 
-  const respondToInvitation = (token: string, status: 'Accepted' | 'Declined', reason?: string) => {
+  /**
+   * Server-backed invitation responses use either the raw token from an
+   * invitation e-mail or the invitation id shown in the reviewer workspace.
+   * Legacy prototype invitations still resolve against localStorage state.
+   */
+  const respondToInvitation = async (
+    reference: string,
+    status: 'Accepted' | 'Declined',
+    reason?: string
+  ): Promise<boolean> => {
+    const prototypeInvitation = invitations.find((i) => i.token && i.token === reference);
+    if (prototypeInvitation) {
+      respondToPrototypeInvitation(prototypeInvitation, status, reason);
+      return true;
+    }
+
+    const isRawToken = isServerInvitationToken(reference);
+    try {
+      const { invitation } = await respondToServerInvitation({
+        ...(isRawToken ? { token: reference } : { invitationId: reference }),
+        decision: status === 'Accepted' ? 'ACCEPTED' : 'DECLINED',
+        ...(status === 'Declined' && reason ? { declineReason: reason } : {}),
+      });
+      await refreshServerWorkspace();
+      recordEvent(
+        status === 'Accepted' ? 'ACCEPT_INVITATION' : 'DECLINE_INVITATION',
+        `Reviewer ${invitation.email} responded: ${status}`,
+        'approval',
+        invitation.id,
+        invitation.conferenceId
+      );
+      if (status === 'Accepted') {
+        addToast('Reviewer Role Activated', `${invitation.email} is now an Active Reviewer.`, 'success');
+      } else {
+        addToast('Invitation Declined', 'Decision transmitted to Program Chairs.', 'info');
+      }
+      return true;
+    } catch (error) {
+      const apiError = error instanceof ApiClientError ? error : undefined;
+      const message =
+        apiError?.status === 401
+          ? 'Sign in with the invited e-mail address before responding to this invitation.'
+          : getApiErrorMessage(error, 'Could not record your invitation response.');
+      addToast('Invitation Response Failed', message, 'error');
+      if (apiError?.status === 401) navigateToLogin();
+      return false;
+    }
+  };
+
+  const navigateToLogin = () => {
+    if (typeof window !== 'undefined') window.location.hash = '#/login';
+  };
+
+  // Legacy prototype invitation responder (localStorage domain data only)
+  const respondToPrototypeInvitation = (
+    inv: ReviewerInvitation,
+    status: 'Accepted' | 'Declined',
+    reason?: string
+  ) => {
+    const token = inv.token;
     const now = new Date().toISOString();
-    const inv = invitations.find((i) => i.token === token);
-    if (!inv) return;
     const conferenceId = inv.conferenceId || activeConferenceId;
     if (!conferenceId) return;
 
@@ -2514,7 +3125,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: `user-${Date.now()}`,
           name: inv.name || inv.email.split('@')[0],
           email: inv.email,
-          password: 'password',
           roles: [],
           activeRole: 'Author',
           affiliation: 'Verified Institution',
@@ -2593,134 +3203,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Conference Admin Approvals
-  const adminApproveConference = (conferenceId: string) => {
-    const conf = conferences.find((c) => c.id === conferenceId);
-    if (!conf) return;
-    const now = new Date().toISOString();
-    const requesterId = conf.requesterId || conf.chairId;
-    const requester = users.find((u) => u.id === requesterId);
-
-    setConferences((prev) =>
-      prev.map((c) =>
-        c.id === conf.id
-          ? {
-              ...c,
-              status: 'Active' as const,
-              approvedAt: now,
-              requesterId,
-              chairId: requesterId,
-              chairName: requester?.name || c.chairName,
-              chairEmail: requester?.email || c.chairEmail,
-            }
-          : c
-      )
-    );
-
-    // R6: approval grants Chair membership for this conference only.
-    if (requesterId) {
-      addRoleToMembership(requesterId, conf.id, 'Chair');
+  // Conference Admin Approvals (server-enforced System Administrator role)
+  const adminApproveConference = async (conferenceId: string): Promise<void> => {
+    try {
+      const { conference } = await approveServerConference(conferenceId);
+      applyServerConference(conference);
+      await refreshServerWorkspace();
+      recordEvent(
+        'ADMIN_APPROVE_CONFERENCE',
+        `Administrator approved conference ${conference.name} (${conference.acronym}) and granted Chair to the requester`,
+        'approval',
+        conference.id,
+        conference.id
+      );
+      addToast('Conference Approved', `${conference.acronym} has been approved and is now active.`, 'success');
+    } catch (error) {
+      addToast(
+        'Approval Failed',
+        getApiErrorMessage(error, 'Could not approve this conference proposal.'),
+        'error'
+      );
     }
-
-    // Notify requester
-    if (requesterId) {
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}-conf-appr`,
-          userId: requesterId,
-          title: `Conference Approved: ${conf.acronym}`,
-          message: `Congratulations! Your conference "${conf.name}" has been approved by the Administrator. The Chair role for this conference is now available in your workspace.`,
-          link: '/requests',
-          read: false,
-          createdAt: now,
-          type: 'system',
-          conferenceId: conf.id,
-        },
-        ...prev,
-      ]);
-    }
-
-    // Send email to requester
-    setEmails((prev) => [
-      {
-        id: `mail-${Date.now()}-conf-approved`,
-        to: requester?.email || conf.contactEmail || 'chair@university.edu',
-        subject: `[AICMS] Conference Approved: ${conf.name} (${conf.acronym})`,
-        body: `Dear ${requester?.name || 'Conference Organizer'},\n\nWe are pleased to inform you that your conference "${conf.name}" (${conf.acronym}) has been verified and APPROVED by the System Administrator.\n\nYou now hold the Conference Chair role for ${conf.acronym}. Switch to the Chair workspace, select ${conf.acronym}, and you can publish your Call for Papers, invite program committee members, and begin receiving author submissions.`,
-        actionUrl: '#/requests',
-        actionText: 'View Conference Request Status',
-        sentAt: now,
-        type: 'system',
-        conferenceId: conf.id,
-      },
-      ...prev,
-    ]);
-
-    recordEvent(
-      'ADMIN_APPROVE_CONFERENCE',
-      `Administrator approved conference ${conf.name} (${conf.acronym}) and granted Chair to the requester`,
-      'approval',
-      conf.id,
-      conf.id
-    );
-    addToast('Conference Approved', `${conf.acronym} has been approved and is now active.`, 'success');
   };
 
-  const adminRejectConference = (conferenceId: string, reason: string) => {
-    const conf = conferences.find((c) => c.id === conferenceId);
-    if (!conf) return;
-    const now = new Date().toISOString();
-    const requesterId = conf.requesterId || conf.chairId;
-    const requester = users.find((u) => u.id === requesterId);
-
-    setConferences((prev) =>
-      prev.map((c) =>
-        c.id === conf.id ? { ...c, status: 'Rejected' as const, rejectionReason: reason } : c
-      )
-    );
-
-    // R6: rejection notifies the requester with the reason and grants no membership.
-    if (requesterId) {
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}-conf-rej`,
-          userId: requesterId,
-          title: `Conference Proposal Declined: ${conf.acronym}`,
-          message: `Your conference proposal was declined by Administrator. Reason: ${reason}`,
-          link: '/requests',
-          read: false,
-          createdAt: now,
-          type: 'system',
-          conferenceId: conf.id,
-        },
-        ...prev,
-      ]);
+  const adminRejectConference = async (conferenceId: string, reason: string): Promise<void> => {
+    try {
+      const { conference } = await rejectServerConference(conferenceId, reason);
+      applyServerConference(conference);
+      await refreshServerWorkspace();
+      recordEvent(
+        'ADMIN_REJECT_CONFERENCE',
+        `Administrator rejected conference ${conference.acronym}. Reason: ${reason}`,
+        'approval',
+        conference.id,
+        conference.id
+      );
+      addToast('Conference Rejected', `Proposal for ${conference.acronym} has been rejected.`, 'warning');
+    } catch (error) {
+      addToast(
+        'Rejection Failed',
+        getApiErrorMessage(error, 'Could not reject this conference proposal.'),
+        'error'
+      );
     }
-
-    // Send email to requester
-    setEmails((prev) => [
-      {
-        id: `mail-${Date.now()}-conf-rejected`,
-        to: requester?.email || conf.contactEmail || 'chair@university.edu',
-        subject: `[AICMS] Notice regarding Conference Proposal: ${conf.acronym}`,
-        body: `Dear ${requester?.name || 'Organizer'},\n\nYour conference proposal for "${conf.name}" (${conf.acronym}) was reviewed and declined by the System Administrator.\n\nReason:\n${reason}\n\nNo Chair role was granted for this proposal. You may contact the administrator or submit an amended proposal.`,
-        actionUrl: '#/requests',
-        actionText: 'View Request Status',
-        sentAt: now,
-        type: 'system',
-        conferenceId: conf.id,
-      },
-      ...prev,
-    ]);
-
-    recordEvent(
-      'ADMIN_REJECT_CONFERENCE',
-      `Administrator rejected conference ${conf.acronym}. Reason: ${reason}`,
-      'approval',
-      conf.id,
-      conf.id
-    );
-    addToast('Conference Rejected', `Proposal for ${conf.acronym} has been rejected.`, 'warning');
   };
 
   // Programme Scheduling & Clashes
@@ -2886,11 +3411,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast('Announcement Broadcasted', `Delivered to notifications and mock email outbox.`, 'success');
   };
 
-  const markNotificationRead = (id: string) => {
+  const markNotificationRead = async (id: string) => {
+    if (isServerRecordId(id)) {
+      try {
+        const { notification } = await markServerNotificationRead(id);
+        setNotifications((prev) => upsertById(prev, [mapServerNotification(notification)]));
+      } catch (error) {
+        addToast(
+          'Notification Update Failed',
+          getApiErrorMessage(error, 'Could not mark the notification as read.'),
+          'error'
+        );
+      }
+      return;
+    }
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
   };
 
-  const markAllNotificationsRead = () => {
+  const markAllNotificationsRead = async () => {
+    if (notifications.some((n) => isServerRecordId(n.id) && !n.read)) {
+      try {
+        await markAllServerNotificationsRead();
+        await refreshServerWorkspace();
+      } catch (error) {
+        addToast(
+          'Notification Update Failed',
+          getApiErrorMessage(error, 'Could not mark server notifications as read.'),
+          'error'
+        );
+        return;
+      }
+    }
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     addToast('Notifications Cleared', 'All notifications marked as read.', 'info');
   };
@@ -2901,12 +3452,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetDemoData = () => {
+    // Resets only the prototype domain dataset. The authenticated identity is
+    // owned by the server session and is never replaced with a seeded persona.
     localStorage.removeItem(STORAGE_KEY);
-    setUsers(SEED_USERS);
+    const activeUser = currentUser;
+    if (activeUser) {
+      const available = availableRolesFor(activeUser, SEED_MEMBERSHIPS);
+      const role: UserRole = available.includes('Admin') ? 'Admin' : 'Author';
+      const resetUser: User = { ...activeUser, activeRole: role };
+      setUsers([
+        ...SEED_USERS.map(withoutPassword).filter((entry) => entry.id !== resetUser.id),
+        resetUser,
+      ]);
+      setCurrentUser(resetUser);
+    } else {
+      setUsers(SEED_USERS.map(withoutPassword));
+    }
     setMemberships(SEED_MEMBERSHIPS);
     setLastConferenceByRoleByUser({});
-    setCurrentUser(SEED_USERS[0]);
-    setActiveConferenceIdState('conf-sample-2026');
+    setActiveConferenceIdState('');
     setConferences(SEED_CONFERENCES);
     setPapers(SEED_PAPERS);
     setReviewFormConfig(SEED_REVIEW_FORM_CONFIG);
@@ -2925,7 +3489,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAuditLogs(SEED_AUDIT_LOGS);
     setActivityFeed(SEED_ACTIVITY_FEED);
     setSimulatedDateState('2026-11-09');
-    addToast('Demo Data Reset', 'All records restored to pristine seed state.', 'success');
+    membershipsRef.current = SEED_MEMBERSHIPS;
+    conferencesRef.current = SEED_CONFERENCES;
+    if (currentUser) void refreshServerWorkspace();
+    addToast('Demo Data Reset', 'Prototype records restored to pristine seed state.', 'success');
   };
 
   const simulateTimeout = () => {
@@ -2936,6 +3503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
+        authReady,
         users,
         currentUser,
         activeConferenceId,
@@ -2970,15 +3538,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getNotificationsForWorkspace,
         login,
         verify2FA,
-        demoLogin,
         logout,
         switchRole,
         registerUser,
         verifyEmailToken,
+        resendVerificationEmail,
+        requestPasswordReset,
         resetPassword,
         changePassword,
         updateUserProfile,
-        toggle2FA,
+        startTwoFactorSetup,
+        enableTwoFactor,
+        disableTwoFactor,
         setActiveConferenceId,
         submitPaper,
         withdrawPaper,

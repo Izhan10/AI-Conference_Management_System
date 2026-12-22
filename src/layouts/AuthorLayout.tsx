@@ -162,8 +162,7 @@ export const AuthorLayout: React.FC = () => {
               type="button"
               className="btn o s"
               onClick={() => {
-                logout();
-                navigate('/login');
+                void logout().then(() => navigate('/login'));
               }}
             >
               Log out

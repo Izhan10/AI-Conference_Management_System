@@ -279,8 +279,7 @@ export const ChairLayout: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setProfileMenuOpen(false);
-                      logout();
-                      navigate('/login');
+                      void logout().then(() => navigate('/login'));
                     }}
                     className="w-full text-left px-3 py-2 text-xs text-error hover:bg-error-container/30 flex items-center gap-2 cursor-pointer"
                   >

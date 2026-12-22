@@ -222,8 +222,7 @@ export const AdminLayout: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setProfileOpen(false);
-                      logout();
-                      navigate('/login');
+                      void logout().then(() => navigate('/login'));
                     }}
                     className="w-full text-left px-3 py-2 text-xs text-rose-600 hover:bg-rose-50 flex items-center gap-2"
                   >

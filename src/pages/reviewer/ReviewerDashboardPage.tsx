@@ -13,7 +13,6 @@ export const ReviewerDashboardPage: React.FC = () => {
     invitations,
     simulatedCurrentDate,
     respondToInvitation,
-    addToast,
   } = useApp();
   const navigate = useNavigate();
 
@@ -189,10 +188,12 @@ export const ReviewerDashboardPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
-                respondToInvitation(pendingInvitations[0].token, 'Accepted');
-                addToast('Invitation Accepted', 'Committee role updated immediately.', 'success');
-              }}
+              onClick={() =>
+                void respondToInvitation(
+                  pendingInvitations[0].token || pendingInvitations[0].id,
+                  'Accepted'
+                )
+              }
               className="px-4 py-2 rounded-lg bg-[#2F5FD0] hover:bg-[#244DB0] text-white text-[12px] font-semibold cursor-pointer"
             >
               Accept Invitation

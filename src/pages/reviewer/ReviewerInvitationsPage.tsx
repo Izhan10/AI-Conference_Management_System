@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 
 export const ReviewerInvitationsPage: React.FC = () => {
-  const { invitations, conferences, currentUser, respondToInvitation, addToast } = useApp();
+  const { invitations, conferences, currentUser, respondToInvitation } = useApp();
   const navigate = useNavigate();
   const [declineToken, setDeclineToken] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState(
@@ -31,14 +31,16 @@ export const ReviewerInvitationsPage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('/invite/tok-cambridge-adams-774')}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E3E7EC] bg-white hover:bg-[#f0f4fc] text-[#0045b7] text-[13px] font-semibold shadow-sm cursor-pointer"
-        >
-          <span className="material-symbols-outlined text-[18px]">open_in_new</span>
-          <span>Preview Invitation Letter View</span>
-        </button>
+        {myInvitations.some((inv) => inv.token) && (
+          <button
+            type="button"
+            onClick={() => navigate(`/invite/${myInvitations.find((inv) => inv.token)!.token}`)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E3E7EC] bg-white hover:bg-[#f0f4fc] text-[#0045b7] text-[13px] font-semibold shadow-sm cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px]">open_in_new</span>
+            <span>Preview Invitation Letter View</span>
+          </button>
+        )}
       </div>
 
       {myInvitations.length === 0 ? (
@@ -57,7 +59,7 @@ export const ReviewerInvitationsPage: React.FC = () => {
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-[#f2f4f6] text-[#434653]">
-                      {inv.token}
+                      {inv.token || inv.id}
                     </span>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
@@ -84,32 +86,27 @@ export const ReviewerInvitationsPage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/invite/${inv.token}`)}
-                    className="px-3.5 py-2 rounded-lg border border-[#E3E7EC] text-[#17233D] hover:bg-[#f2f4f6] text-[12px] font-semibold cursor-pointer"
-                  >
-                    Open Full Letter
-                  </button>
+                  {inv.token && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/invite/${inv.token}`)}
+                      className="px-3.5 py-2 rounded-lg border border-[#E3E7EC] text-[#17233D] hover:bg-[#f2f4f6] text-[12px] font-semibold cursor-pointer"
+                    >
+                      Open Full Letter
+                    </button>
+                  )}
                   {inv.status === 'Pending' && (
                     <>
                       <button
                         type="button"
-                        onClick={() => setDeclineToken(inv.token)}
+                        onClick={() => setDeclineToken(inv.token || inv.id)}
                         className="px-3.5 py-2 rounded-lg border border-[#E3E7EC] text-[#ba1a1a] hover:bg-[#ffdad6]/40 text-[12px] font-semibold cursor-pointer"
                       >
                         Decline
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          respondToInvitation(inv.token, 'Accepted');
-                          addToast(
-                            'Invitation Accepted',
-                            'Your Reviewer role is active immediately.',
-                            'success'
-                          );
-                        }}
+                        onClick={() => void respondToInvitation(inv.token || inv.id, 'Accepted')}
                         className="px-4 py-2 rounded-lg bg-[#2F5FD0] hover:bg-[#244DB0] text-white text-[12px] font-semibold cursor-pointer"
                       >
                         Accept Invitation
@@ -149,10 +146,9 @@ export const ReviewerInvitationsPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  respondToInvitation(declineToken, 'Declined', declineReason);
-                  addToast('Invitation Declined', 'Program Chair has been notified.', 'info');
-                  setDeclineToken(null);
+                onClick={async () => {
+                  const ok = await respondToInvitation(declineToken, 'Declined', declineReason);
+                  if (ok) setDeclineToken(null);
                 }}
                 className="px-4 py-2 rounded-lg bg-[#ba1a1a] text-white text-[12px] font-semibold cursor-pointer"
               >

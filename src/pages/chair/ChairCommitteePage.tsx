@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { Drawer } from '../../components/ui/Drawer';
 import { CommitteeMember } from '../../types';
 import { exportToCsv } from '../../services/mockFiles';
+import { searchServerUsers, type ServerUserSummary } from '../../services/conferenceApi';
 
 export const ChairCommitteePage: React.FC = () => {
   const { committee, inviteReviewer, users, activeConference, addToast } = useApp();
@@ -16,6 +17,26 @@ export const ChairCommitteePage: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [userQuery, setUserQuery] = useState('');
+  const [serverUserMatches, setServerUserMatches] = useState<ServerUserSummary[]>([]);
+
+  useEffect(() => {
+    const query = userQuery.trim();
+    if (query.length < 2) {
+      setServerUserMatches([]);
+      return;
+    }
+    let cancelled = false;
+    searchServerUsers(query)
+      .then((result) => {
+        if (!cancelled) setServerUserMatches(result.users);
+      })
+      .catch(() => {
+        if (!cancelled) setServerUserMatches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userQuery]);
 
   const confCommittee = committee.filter((m) => m.conferenceId === activeConference.id);
   const acceptedCount = confCommittee.filter((m) => m.status === 'Active').length;
@@ -33,17 +54,22 @@ export const ChairCommitteePage: React.FC = () => {
     return true;
   });
 
-  const matchedRegisteredUsers = users.filter(
-    (u) =>
-      userQuery.trim() &&
-      (u.name.toLowerCase().includes(userQuery.toLowerCase()) ||
-        u.email.toLowerCase().includes(userQuery.toLowerCase()))
-  );
+  const matchedRegisteredUsers = (() => {
+    const seen = new Set<string>();
+    return [...serverUserMatches, ...users]
+      .filter((u) => {
+        if (seen.has(u.email.toLowerCase())) return false;
+        seen.add(u.email.toLowerCase());
+        return userQuery.trim();
+      })
+      .map(({ id, name, email }) => ({ id, name, email }));
+  })();
 
-  const handleSendInvite = (e?: React.FormEvent) => {
+  const handleSendInvite = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inviteEmail.trim()) return;
-    inviteReviewer(inviteEmail.trim(), inviteName.trim() || undefined);
+    const result = await inviteReviewer(inviteEmail.trim(), inviteName.trim() || undefined);
+    if (!result.sent) return;
     setInviteEmail('');
     setInviteName('');
     setUserQuery('');

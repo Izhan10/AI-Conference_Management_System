@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { EmailOutboxModal } from './EmailOutboxModal';
-import { GuidedDemoModal } from './GuidedDemoModal';
 import {
   Sparkles,
   ChevronUp,
@@ -12,15 +11,11 @@ import {
   Clock,
   RotateCcw,
   Compass,
-  PlayCircle,
-  Users,
   FastForward,
 } from 'lucide-react';
 
 export const DemoPanel: React.FC = () => {
   const {
-    currentUser,
-    demoLogin,
     papers,
     emails,
     simulatedCurrentDate,
@@ -33,15 +28,6 @@ export const DemoPanel: React.FC = () => {
 
   const [isOpen, setIsOpen] = useState(false);
   const [outboxOpen, setOutboxOpen] = useState(false);
-  const [guidedModalOpen, setGuidedModalOpen] = useState(false);
-
-  const demoAccounts = [
-    { email: 'author@university.edu', label: 'Author', name: 'Dr. Elena Rostova', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-    { email: 'multi@university.edu', label: 'Multi-Role (All 3)', name: 'Prof. Tariq Mahmood', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-    { email: 'chair@university.edu', label: 'Chair', name: 'Dr. Arshad Ali', color: 'bg-amber-50 text-amber-800 border-amber-200' },
-    { email: 'reviewer@university.edu', label: 'Reviewer', name: 'Dr. Marcus Vance', color: 'bg-teal-50 text-teal-700 border-teal-200' },
-    { email: 'admin@aicms.org', label: 'Admin', name: 'AICMS Admin', color: 'bg-purple-50 text-purple-700 border-purple-200' },
-  ];
 
   const latestSubmittedPaperId = papers[0]?.id || 'P-1057';
 
@@ -145,14 +131,7 @@ export const DemoPanel: React.FC = () => {
             {/* Scrollable Content */}
             <div className="p-4 max-h-[70vh] overflow-y-auto space-y-4 text-xs">
               {/* Quick Action Bar */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setGuidedModalOpen(true)}
-                  className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 font-bold hover:bg-indigo-100 transition-colors cursor-pointer text-center"
-                >
-                  <PlayCircle className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span>Run Guided Demo</span>
-                </button>
+              <div className="grid grid-cols-1 gap-2">
                 <button
                   onClick={() => setOutboxOpen(true)}
                   className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-bold hover:bg-amber-100 transition-colors cursor-pointer text-center relative"
@@ -163,61 +142,6 @@ export const DemoPanel: React.FC = () => {
                     {emails.length}
                   </span>
                 </button>
-              </div>
-
-              {/* 1. Persona Switcher */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Switch Persona (Demo Accounts)</span>
-                  </span>
-                  <span className="text-[10px] text-slate-400">1-Click Login</span>
-                </div>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {demoAccounts.map((acc) => {
-                    const isActive = currentUser?.email.toLowerCase() === acc.email.toLowerCase();
-                    return (
-                      <button
-                        key={acc.email}
-                        onClick={() => {
-                          const preferredRole =
-                            acc.label === 'Admin'
-                              ? 'Admin'
-                              : acc.label.includes('Chair') || acc.label.includes('Multi-Role')
-                              ? 'Chair'
-                              : acc.label === 'Reviewer'
-                              ? 'Reviewer'
-                              : 'Author';
-                          demoLogin(acc.email, preferredRole);
-                          if (preferredRole === 'Admin') navigate('/admin/conferences');
-                          else if (preferredRole === 'Chair') navigate('/chair/dashboard');
-                          else if (preferredRole === 'Reviewer') navigate('/reviewer/dashboard');
-                          else navigate('/author/dashboard');
-                        }}
-                        className={`w-full text-left p-2 rounded-lg border text-xs flex items-center justify-between transition-all ${
-                          isActive
-                            ? 'bg-slate-900 text-white border-slate-900 font-bold shadow-xs'
-                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        <div className="truncate pr-2">
-                          <p className="font-semibold truncate">{acc.name}</p>
-                          <p className={`text-[10px] ${isActive ? 'text-slate-300' : 'text-slate-500'}`}>
-                            {acc.email}
-                          </p>
-                        </div>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider shrink-0 ${
-                            isActive ? 'bg-white/20 text-white' : acc.color
-                          }`}
-                        >
-                          {acc.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               {/* 2. Fast-Forward Timeline & Date Simulator */}
@@ -315,7 +239,6 @@ export const DemoPanel: React.FC = () => {
 
       {/* Modals */}
       <EmailOutboxModal isOpen={outboxOpen} onClose={() => setOutboxOpen(false)} />
-      <GuidedDemoModal isOpen={guidedModalOpen} onClose={() => setGuidedModalOpen(false)} />
     </>
   );
 };

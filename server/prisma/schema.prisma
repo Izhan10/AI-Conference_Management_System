@@ -1,0 +1,1002 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Identity and authentication
+// ---------------------------------------------------------------------------
+
+enum SystemRole {
+  ADMIN
+}
+
+enum OAuthProvider {
+  GOOGLE
+  MICROSOFT
+}
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  email              String    @unique
+  passwordHash       String?
+  name               String
+  affiliation        String    @default("")
+  country            String    @default("")
+  interests          String[]  @default([])
+  orcid              String?
+  bio                String?
+  avatarUrl          String?
+  coiInstitutions    String[]  @default([])
+  twoFactorEnabled   Boolean   @default(false)
+  emailVerifiedAt    DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  deletedAt          DateTime?
+
+  systemRoles             UserSystemRole[]
+  oauthIdentities         OAuthIdentity[]
+  sessions                Session[]
+  emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens     PasswordResetToken[]
+  twoFactorCredential     TwoFactorCredential?
+  twoFactorRecoveryCodes  TwoFactorRecoveryCode[]
+  twoFactorChallenges     TwoFactorChallenge[]
+
+  requestedConferences       Conference[]             @relation("ConferenceRequester")
+  chairedConferences         Conference[]             @relation("ConferenceChair")
+  conferenceApprovals        ConferenceApproval[]     @relation("ConferenceApprovals")
+  memberships                ConferenceMembership[]
+  reviewerInvitationsSent    ReviewerInvitation[]     @relation("ReviewerInvitationSender")
+  reviewerInvitationsAccepted ReviewerInvitation[]    @relation("ReviewerInvitationAcceptor")
+  reviewerProfiles           ReviewerProfile[]
+  conflicts                  ConflictOfInterest[]
+
+  submittedPapers       Paper[]                @relation("PaperSubmitter")
+  paperAuthorships      PaperAuthor[]
+  coAuthorInvitations   CoAuthorInvitation[]   @relation("CoAuthorInvitationSender")
+  acceptedCoAuthors     CoAuthorInvitation[]   @relation("CoAuthorInvitationAcceptor")
+  createdPaperVersions  PaperVersion[]
+  uploadedPaperFiles    PaperFile[]
+  anonymizationReviews  PaperFile[]            @relation("AnonymizationReviewer")
+  bids                  Bid[]
+  reviewerAssignments   Assignment[]           @relation("ReviewerAssignments")
+  assignmentsMade       Assignment[]           @relation("AssignmentsMade")
+  reviews               Review[]
+  decisions             PaperDecision[]
+  aiRecommendations     AIRecommendation[]     @relation("AIRequester")
+  reviewedAIRecommendations AIRecommendation[] @relation("AIReviewer")
+  createdSessions       SessionSlot[]
+  publishedProgrammes   ProgrammePublication[]
+  announcements         Announcement[]
+  notifications         Notification[]
+  emailDeliveries       EmailDelivery[]
+  auditLogs             AuditLog[]
+  activityEvents        ActivityEvent[]
+
+  @@index([emailVerifiedAt])
+  @@index([deletedAt])
+}
+
+model UserSystemRole {
+  userId String     @db.Uuid
+  role   SystemRole
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, role])
+}
+
+model OAuthIdentity {
+  id                String        @id @default(uuid()) @db.Uuid
+  userId            String        @db.Uuid
+  provider          OAuthProvider
+  providerAccountId String
+  emailAtProvider   String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@unique([userId, provider])
+}
+
+model Session {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  lastUsedAt   DateTime?
+  ipHash       String?
+  userAgent    String?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([email, expiresAt])
+}
+
+model PasswordResetToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  requestedIp String?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model TwoFactorCredential {
+  userId          String    @id @db.Uuid
+  secretEncrypted String
+  confirmedAt     DateTime?
+  lastUsedStep    BigInt?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TwoFactorRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model TwoFactorChallenge {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Conferences, roles and proposals
+// ---------------------------------------------------------------------------
+
+enum ConferenceRole {
+  AUTHOR
+  REVIEWER
+  CHAIR
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  DECLINED
+}
+
+enum ConferenceStatus {
+  PENDING_APPROVAL
+  PLANNING
+  ACTIVE
+  REVIEWING
+  DECIDED
+  CONCLUDED
+  REJECTED
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  REVOKED
+}
+
+model Conference {
+  id             String           @id @default(uuid()) @db.Uuid
+  name           String
+  acronym        String
+  description    String           @default("")
+  venue          String           @default("")
+  website        String           @default("")
+  contactEmail   String
+  year           Int
+  dates          String           @default("")
+  status         ConferenceStatus @default(PENDING_APPROVAL)
+  requesterId    String           @db.Uuid
+  chairId        String?          @db.Uuid
+  submittedAt    DateTime         @default(now())
+  approvedAt     DateTime?
+  rejectionReason String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  requester User  @relation("ConferenceRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  chair     User? @relation("ConferenceChair", fields: [chairId], references: [id], onDelete: SetNull)
+
+  tracks              ConferenceTrack[]
+  cfp                 CallForPapers?
+  approvalEvents      ConferenceApproval[]
+  memberships         ConferenceMembership[]
+  reviewerInvitations ReviewerInvitation[]
+  reviewerProfiles    ReviewerProfile[]
+  papers              Paper[]
+  reviewFormConfig    ReviewFormConfig?
+  conflicts           ConflictOfInterest[]
+  sessions            SessionSlot[]
+  programme           ProgrammePublication?
+  announcements       Announcement[]
+  notifications       Notification[]
+  emailDeliveries     EmailDelivery[]
+  aiRecommendations   AIRecommendation[]
+  auditLogs           AuditLog[]
+  activityEvents      ActivityEvent[]
+
+  @@unique([acronym, year])
+  @@index([status])
+  @@index([requesterId])
+}
+
+model ConferenceTrack {
+  id           String @id @default(uuid()) @db.Uuid
+  conferenceId String @db.Uuid
+  name         String
+  description  String?
+  topics       String[] @default([])
+  sortOrder    Int    @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  papers     Paper[]
+  sessions   SessionSlot[]
+
+  @@unique([conferenceId, name])
+  @@index([conferenceId, sortOrder])
+}
+
+model CallForPapers {
+  id                       String   @id @default(uuid()) @db.Uuid
+  conferenceId             String   @unique @db.Uuid
+  guidelines               String   @default("")
+  published                Boolean  @default(false)
+  publishedAt              DateTime?
+  submissionDeadline       DateTime
+  biddingDeadline          DateTime
+  reviewDeadline           DateTime
+  notificationDeadline     DateTime
+  cameraReadyDeadline      DateTime
+  allowedFileTypes         String[] @default(["application/pdf"])
+  maxFileSizeBytes         Int      @default(15728640)
+  maxAuthors               Int      @default(6)
+  paperTypes               String[] @default(["Full Paper", "Short Paper"])
+  formattingInstructions   String   @default("")
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+}
+
+model ConferenceApproval {
+  id           String           @id @default(uuid()) @db.Uuid
+  conferenceId String           @db.Uuid
+  actorId      String           @db.Uuid
+  decision     ApprovalDecision
+  reason       String?
+  createdAt    DateTime         @default(now())
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  actor      User       @relation("ConferenceApprovals", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([conferenceId, createdAt])
+}
+
+model ConferenceMembership {
+  id           String           @id @default(uuid()) @db.Uuid
+  userId       String           @db.Uuid
+  conferenceId String           @db.Uuid
+  status       MembershipStatus @default(INVITED)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  user       User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  conference Conference         @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  roles      ConferenceRoleAssignment[]
+
+  @@unique([userId, conferenceId])
+  @@index([conferenceId, status])
+}
+
+model ConferenceRoleAssignment {
+  membershipId String         @db.Uuid
+  role         ConferenceRole
+
+  membership ConferenceMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@id([membershipId, role])
+  @@index([role])
+}
+
+model ReviewerProfile {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @db.Uuid
+  conferenceId     String   @db.Uuid
+  topics           String[] @default([])
+  coiInstitutions  String[] @default([])
+  maxPapers        Int?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, conferenceId])
+}
+
+model ReviewerInvitation {
+  id           String           @id @default(uuid()) @db.Uuid
+  conferenceId String           @db.Uuid
+  email        String
+  name         String?
+  invitedById  String           @db.Uuid
+  tokenHash    String           @unique
+  status       InvitationStatus @default(PENDING)
+  expiresAt    DateTime
+  respondedAt  DateTime?
+  declineReason String?
+  acceptedById String?          @db.Uuid
+  createdAt    DateTime         @default(now())
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  invitedBy  User       @relation("ReviewerInvitationSender", fields: [invitedById], references: [id], onDelete: Restrict)
+  acceptedBy User?      @relation("ReviewerInvitationAcceptor", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([conferenceId, email, status])
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Papers, files and double-blind review
+// ---------------------------------------------------------------------------
+
+enum PaperStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  REVISION_REQUIRED
+  ACCEPTED
+  REJECTED
+  CAMERA_READY
+  PUBLISHED
+  WITHDRAWN
+}
+
+enum PaperVersionKind {
+  SUBMISSION
+  UPDATE
+  REVISION
+  CAMERA_READY
+  WITHDRAWAL
+}
+
+enum PaperFileKind {
+  ORIGINAL_MANUSCRIPT
+  ANONYMIZED_MANUSCRIPT
+  REVISION
+  CAMERA_READY
+  SUPPLEMENTARY
+}
+
+enum FileAccessClass {
+  AUTHOR_CHAIR_PRIVATE
+  REVIEWER_SAFE
+  CHAIR_ONLY
+  PUBLIC
+}
+
+enum AnonymizationStatus {
+  PENDING
+  COMPLETED
+  NEEDS_MANUAL_REVIEW
+  FAILED
+}
+
+enum CoAuthorInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  REVOKED
+}
+
+model Paper {
+  id           String      @id @default(uuid()) @db.Uuid
+  reference    String      @unique
+  conferenceId String      @db.Uuid
+  trackId      String?     @db.Uuid
+  submitterId  String      @db.Uuid
+  title        String
+  abstract     String
+  keywords     String[]    @default([])
+  paperType    String
+  status       PaperStatus @default(SUBMITTED)
+  currentVersion Int       @default(1)
+  submittedAt  DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  withdrawnAt  DateTime?
+  createdAt    DateTime    @default(now())
+
+  conference Conference   @relation(fields: [conferenceId], references: [id], onDelete: Restrict)
+  track      ConferenceTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  submitter  User         @relation("PaperSubmitter", fields: [submitterId], references: [id], onDelete: Restrict)
+
+  authors             PaperAuthor[]
+  coAuthorInvitations CoAuthorInvitation[]
+  versions            PaperVersion[]
+  files               PaperFile[]
+  bids                Bid[]
+  assignments         Assignment[]
+  reviews             Review[]
+  decision            PaperDecision?
+  conflicts           ConflictOfInterest[]
+  sessionEntries      SessionPaper[]
+  aiRecommendations   AIRecommendation[]
+
+  @@index([conferenceId, status])
+  @@index([submitterId])
+  @@index([trackId])
+}
+
+model PaperAuthor {
+  id              String    @id @default(uuid()) @db.Uuid
+  paperId         String    @db.Uuid
+  userId          String?   @db.Uuid
+  name            String
+  email           String
+  affiliation     String    @default("")
+  country         String    @default("")
+  isCorresponding Boolean   @default(false)
+  authorOrder     Int       @default(0)
+  linkedAt        DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  paper Paper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([paperId, email])
+  @@index([userId])
+  @@index([email])
+}
+
+model CoAuthorInvitation {
+  id         String                  @id @default(uuid()) @db.Uuid
+  paperId    String                  @db.Uuid
+  email      String
+  name       String?
+  tokenHash  String                  @unique
+  invitedById String                 @db.Uuid
+  status     CoAuthorInvitationStatus @default(PENDING)
+  expiresAt  DateTime
+  respondedAt DateTime?
+  acceptedById String?               @db.Uuid
+  createdAt  DateTime                @default(now())
+
+  paper     Paper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  invitedBy User  @relation("CoAuthorInvitationSender", fields: [invitedById], references: [id], onDelete: Restrict)
+  acceptedBy User? @relation("CoAuthorInvitationAcceptor", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([paperId, email, status])
+  @@index([expiresAt])
+}
+
+model PaperVersion {
+  id          String          @id @default(uuid()) @db.Uuid
+  paperId     String          @db.Uuid
+  version     Int
+  kind        PaperVersionKind
+  status      PaperStatus
+  note        String?
+  createdById String          @db.Uuid
+  createdAt   DateTime        @default(now())
+
+  paper     Paper       @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  createdBy User        @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  files     PaperFile[]
+
+  @@unique([paperId, version])
+  @@index([paperId, createdAt])
+}
+
+model PaperFile {
+  id                    String                @id @default(uuid()) @db.Uuid
+  paperId               String                @db.Uuid
+  versionId             String                @db.Uuid
+  kind                  PaperFileKind
+  accessClass           FileAccessClass
+  storageKey            String                @unique
+  originalFileName      String
+  mimeType              String                @default("application/pdf")
+  sizeBytes             Int
+  sha256                String
+  uploadedById          String                @db.Uuid
+  sourceFileId          String?               @unique @db.Uuid
+  anonymizationStatus   AnonymizationStatus?
+  redactedItems         String[]              @default([])
+  authorBlockFound      Boolean?
+  anonymizationWarning  String?
+  reviewedById          String?               @db.Uuid
+  reviewedAt            DateTime?
+  createdAt             DateTime              @default(now())
+  deletedAt             DateTime?
+
+  paper       Paper        @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  version     PaperVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  uploadedBy  User         @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  sourceFile  PaperFile?   @relation("AnonymizedSource", fields: [sourceFileId], references: [id], onDelete: Cascade)
+  anonymizedCopy PaperFile? @relation("AnonymizedSource")
+  reviewedBy  User?        @relation("AnonymizationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([paperId, kind])
+  @@index([versionId])
+  @@index([sha256])
+}
+
+// ---------------------------------------------------------------------------
+// Bidding, assignment, review and decisions
+// ---------------------------------------------------------------------------
+
+enum BidValue {
+  WANT
+  MAYBE
+  NONE
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  DECLINED
+  COMPLETED
+  OVERDUE
+  CANCELLED
+}
+
+enum ReviewMode {
+  SINGLE_BLIND
+  DOUBLE_BLIND
+  OPEN
+}
+
+enum ReviewCriterionType {
+  SCALE
+  TEXT
+  CHOICE
+}
+
+enum ReviewRecommendation {
+  STRONG_ACCEPT
+  ACCEPT
+  WEAK_ACCEPT
+  BORDERLINE
+  WEAK_REJECT
+  REJECT
+  STRONG_REJECT
+}
+
+enum DecisionRecommendation {
+  ACCEPT
+  REJECT
+  REVISION
+}
+
+enum DecisionStatus {
+  DRAFT
+  RELEASED
+  SUPERSEDED
+}
+
+enum ConflictScope {
+  PAPER
+  INSTITUTION
+  DOMAIN
+  PERSON
+}
+
+model ConflictOfInterest {
+  id           String        @id @default(uuid()) @db.Uuid
+  conferenceId String        @db.Uuid
+  userId       String        @db.Uuid
+  paperId      String?       @db.Uuid
+  scope        ConflictScope
+  value        String
+  reason       String?
+  createdAt    DateTime      @default(now())
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  paper      Paper?     @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@index([conferenceId, userId])
+  @@index([paperId])
+}
+
+model Bid {
+  id         String   @id @default(uuid()) @db.Uuid
+  paperId    String   @db.Uuid
+  reviewerId String   @db.Uuid
+  value      BidValue
+  updatedAt  DateTime @updatedAt
+  createdAt  DateTime @default(now())
+
+  paper    Paper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  reviewer User  @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+
+  @@unique([paperId, reviewerId])
+  @@index([reviewerId])
+}
+
+model Assignment {
+  id                String           @id @default(uuid()) @db.Uuid
+  paperId           String           @db.Uuid
+  reviewerId        String           @db.Uuid
+  status            AssignmentStatus @default(ASSIGNED)
+  assignedById      String           @db.Uuid
+  assignedAt        DateTime         @default(now())
+  conflictOverridden Boolean         @default(false)
+  conflictReason    String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  paper      Paper  @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  reviewer   User   @relation("ReviewerAssignments", fields: [reviewerId], references: [id], onDelete: Restrict)
+  assignedBy User   @relation("AssignmentsMade", fields: [assignedById], references: [id], onDelete: Restrict)
+  review     Review?
+
+  @@unique([paperId, reviewerId])
+  @@index([reviewerId, status])
+}
+
+model ReviewFormConfig {
+  id              String     @id @default(uuid()) @db.Uuid
+  conferenceId    String     @unique @db.Uuid
+  mode            ReviewMode @default(DOUBLE_BLIND)
+  minOverallScore Int        @default(1)
+  maxOverallScore Int        @default(5)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  conference Conference       @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  criteria   ReviewCriterion[]
+}
+
+model ReviewCriterion {
+  id           String               @id @default(uuid()) @db.Uuid
+  formConfigId String               @db.Uuid
+  key          String
+  label        String
+  description  String               @default("")
+  type         ReviewCriterionType
+  minScore     Int?
+  maxScore     Int?
+  options      String[]             @default([])
+  required     Boolean              @default(true)
+  sortOrder    Int                  @default(0)
+  createdAt    DateTime             @default(now())
+
+  formConfig ReviewFormConfig @relation(fields: [formConfigId], references: [id], onDelete: Cascade)
+  scores     ReviewScore[]
+
+  @@unique([formConfigId, key])
+  @@index([formConfigId, sortOrder])
+}
+
+model Review {
+  id                        String               @id @default(uuid()) @db.Uuid
+  paperId                   String               @db.Uuid
+  reviewerId                String               @db.Uuid
+  assignmentId              String               @unique @db.Uuid
+  isDraft                   Boolean              @default(true)
+  overallScore              Int?
+  confidenceScore           Int?
+  recommendation            ReviewRecommendation?
+  commentsForAuthors        String               @default("")
+  confidentialCommentsForChair String            @default("")
+  attestationAccepted       Boolean              @default(false)
+  receiptHash               String?
+  submittedAt               DateTime?
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+
+  paper      Paper      @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  reviewer   User       @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  scores     ReviewScore[]
+
+  @@unique([paperId, reviewerId])
+  @@index([paperId, submittedAt])
+  @@index([reviewerId])
+}
+
+model ReviewScore {
+  reviewId    String  @db.Uuid
+  criterionId String  @db.Uuid
+  numericValue Int?
+  textValue   String?
+
+  review    Review          @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  criterion ReviewCriterion @relation(fields: [criterionId], references: [id], onDelete: Restrict)
+
+  @@id([reviewId, criterionId])
+}
+
+model PaperDecision {
+  id             String                 @id @default(uuid()) @db.Uuid
+  paperId        String                 @unique @db.Uuid
+  chairId        String                 @db.Uuid
+  recommendation DecisionRecommendation
+  notes          String                 @default("")
+  status         DecisionStatus         @default(DRAFT)
+  releasedAt     DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  paper Paper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  chair User  @relation(fields: [chairId], references: [id], onDelete: Restrict)
+
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Programme, communications, audit and advisory AI
+// ---------------------------------------------------------------------------
+
+model SessionSlot {
+  id           String   @id @default(uuid()) @db.Uuid
+  conferenceId String   @db.Uuid
+  trackId      String?  @db.Uuid
+  createdById  String   @db.Uuid
+  title        String
+  dayLabel     String
+  startAt      DateTime
+  endAt        DateTime
+  room         String
+  capacity     Int
+  chairName    String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  conference Conference      @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  track      ConferenceTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  createdBy  User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  papers     SessionPaper[]
+
+  @@index([conferenceId, startAt])
+}
+
+model SessionPaper {
+  sessionId String @db.Uuid
+  paperId   String @db.Uuid
+  sortOrder Int    @default(0)
+
+  session SessionSlot @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  paper   Paper       @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, paperId])
+  @@index([paperId])
+}
+
+model ProgrammePublication {
+  id            String    @id @default(uuid()) @db.Uuid
+  conferenceId  String    @unique @db.Uuid
+  published     Boolean   @default(false)
+  publishedAt   DateTime?
+  publishedById String?   @db.Uuid
+  updatedAt     DateTime  @updatedAt
+
+  conference  Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  publishedBy User?      @relation(fields: [publishedById], references: [id], onDelete: SetNull)
+}
+
+enum AnnouncementAudience {
+  ALL
+  AUTHORS
+  REVIEWERS
+  COMMITTEE
+}
+
+model Announcement {
+  id           String               @id @default(uuid()) @db.Uuid
+  conferenceId String               @db.Uuid
+  createdById  String               @db.Uuid
+  title        String
+  content      String
+  audience     AnnouncementAudience
+  sentAt       DateTime             @default(now())
+  createdAt    DateTime             @default(now())
+
+  conference Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  createdBy  User       @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([conferenceId, sentAt])
+}
+
+enum NotificationType {
+  SUBMISSION
+  ASSIGNMENT
+  REVIEW
+  DECISION
+  INVITATION
+  SYSTEM
+}
+
+model Notification {
+  id           String           @id @default(uuid()) @db.Uuid
+  userId       String           @db.Uuid
+  conferenceId String?          @db.Uuid
+  type         NotificationType
+  title        String
+  message      String
+  link         String?
+  readAt       DateTime?
+  createdAt    DateTime         @default(now())
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conference Conference? @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([conferenceId])
+}
+
+enum EmailType {
+  VERIFICATION
+  PASSWORD_RESET
+  INVITATION
+  SUBMISSION_CONFIRM
+  DECISION
+  REMINDER
+  SYSTEM
+}
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+/// Delivery metadata only. Message bodies, verification links and reset tokens
+/// must never be stored in this table.
+model EmailDelivery {
+  id                String      @id @default(uuid()) @db.Uuid
+  toEmail           String
+  type              EmailType
+  templateKey       String
+  status            EmailStatus @default(QUEUED)
+  providerMessageId String?
+  errorCode         String?
+  userId            String?     @db.Uuid
+  conferenceId      String?     @db.Uuid
+  createdAt         DateTime    @default(now())
+  sentAt            DateTime?
+
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  conference Conference? @relation(fields: [conferenceId], references: [id], onDelete: SetNull)
+
+  @@index([toEmail, createdAt])
+  @@index([status])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorId      String?  @db.Uuid
+  actorEmail   String?
+  action       String
+  targetType   String?
+  targetId     String?
+  conferenceId String?  @db.Uuid
+  ipHash       String?
+  userAgent    String?
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  actor      User?       @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  conference Conference? @relation(fields: [conferenceId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+  @@index([conferenceId, createdAt])
+  @@index([action, createdAt])
+}
+
+model ActivityEvent {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorId      String?  @db.Uuid
+  conferenceId String?  @db.Uuid
+  type         String
+  description  String
+  createdAt    DateTime @default(now())
+
+  actor      User?       @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  conference Conference? @relation(fields: [conferenceId], references: [id], onDelete: SetNull)
+
+  @@index([conferenceId, createdAt])
+}
+
+enum AIRecommendationKind {
+  PAPER_SUMMARY
+  TRACK_RECOMMENDATION
+  REVIEWER_RECOMMENDATION
+  REVIEW_SYNTHESIS
+  CONFLICT_OF_INTEREST
+  DECISION_SUPPORT
+  SESSION_GROUPING
+  ANNOUNCEMENT_DRAFT
+}
+
+enum AIRecommendationStatus {
+  GENERATED
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+/// Advisory output only. A human must explicitly approve any recommendation
+/// before it can affect a paper, review, assignment or decision.
+model AIRecommendation {
+  id            String                 @id @default(uuid()) @db.Uuid
+  conferenceId  String                 @db.Uuid
+  paperId       String?                @db.Uuid
+  kind          AIRecommendationKind
+  status        AIRecommendationStatus @default(GENERATED)
+  requestedById String                 @db.Uuid
+  reviewedById  String?                @db.Uuid
+  reviewedAt    DateTime?
+  reviewNote    String?
+  model         String
+  promptVersion String
+  inputHash     String
+  inputSummary  Json?
+  output        Json
+  createdAt     DateTime               @default(now())
+
+  conference  Conference @relation(fields: [conferenceId], references: [id], onDelete: Cascade)
+  paper       Paper?     @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  requestedBy User       @relation("AIRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  reviewedBy  User?      @relation("AIReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([conferenceId, kind, status])
+  @@index([paperId, kind])
+}

@@ -75,6 +75,8 @@ export interface Conference {
   contactEmail: string;
   /** Creator of the conference request. Always set. */
   requesterId?: string;
+  requesterName?: string;
+  requesterEmail?: string;
   /** Set only when the conference is approved; the requester becomes Chair at that point. */
   chairId?: string;
   chairName?: string;

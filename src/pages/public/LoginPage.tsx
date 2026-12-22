@@ -1,66 +1,128 @@
-import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { getRoleHomeRoute } from '../../utils/routes';
-import { Users, ArrowRight, AlertCircle } from 'lucide-react';
+import { getApiInfo, getOAuthStartUrl, type OAuthProvider } from '../../services/api';
+import { ShieldCheck, AlertCircle } from 'lucide-react';
+
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  OAUTH_NOT_CONFIGURED:
+    'That sign-in provider is not configured on this server. Use your e-mail and password instead.',
+  OAUTH_STATE_INVALID:
+    'Your sign-in session expired or could not be verified. Please start the sign-in again.',
+  OAUTH_DENIED: 'Sign-in with the provider was cancelled.',
+  OAUTH_PROVIDER_UNKNOWN: 'That sign-in provider is not supported.',
+  OAUTH_FAILED: 'Sign-in with the provider could not be completed. Please try again.',
+};
 
 export const LoginPage: React.FC = () => {
-  const { login, demoLogin, addToast } = useApp();
+  const { login, resendVerificationEmail, addToast, authReady, currentUser } = useApp();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const oauthStatus = searchParams.get('oauth');
+  const oauthError = searchParams.get('oauth_error');
 
-  const [email, setEmail] = useState('author@university.edu');
-  const [password, setPassword] = useState('password');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [providers, setProviders] = useState<OAuthProvider[]>([]);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [isResending, setIsResending] = useState(false);
 
-  const demoChips = [
-    { label: 'Author', email: 'author@university.edu', role: 'Author', desc: 'Dr. Elena Rostova' },
-    { label: 'Multi-Role', email: 'multi@university.edu', role: 'Author + Reviewer + Chair', desc: 'Prof. Tariq Mahmood' },
-    { label: 'Chair', email: 'chair@university.edu', role: 'Chair', desc: 'Dr. Arshad Ali' },
-    { label: 'Reviewer', email: 'reviewer@university.edu', role: 'Reviewer', desc: 'Dr. Marcus Vance' },
-    { label: 'Admin', email: 'admin@aicms.org', role: 'Admin', desc: 'System Administrator' },
-  ];
+  useEffect(() => {
+    if (oauthError) {
+      setErrorCode(null);
+      setError(OAUTH_ERROR_MESSAGES[oauthError] ?? OAUTH_ERROR_MESSAGES.OAUTH_FAILED);
+    }
+  }, [oauthError]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setIsLoading(true);
-
-    setTimeout(() => {
-      const result = login(email, password);
-      setIsLoading(false);
-
+  const handleResendVerification = async () => {
+    if (!email.trim()) {
+      setError('Enter the e-mail address you registered with, then request a new link.');
+      return;
+    }
+    setIsResending(true);
+    setResendMessage(null);
+    try {
+      const result = await resendVerificationEmail(email);
       if (!result.success) {
-        setError(result.error || 'Authentication failed.');
+        setError(result.error || 'Could not resend the verification e-mail.');
         return;
       }
+      setResendMessage(
+        'If that account exists and is not yet verified, a new verification link has been sent.'
+      );
+    } finally {
+      setIsResending(false);
+    }
+  };
 
+  useEffect(() => {
+    let cancelled = false;
+    getApiInfo()
+      .then((info) => {
+        if (cancelled) return;
+        const configured = (info.oauthProviders ?? []).filter(
+          (provider): provider is OAuthProvider =>
+            provider === 'google' || provider === 'microsoft'
+        );
+        setProviders(configured);
+      })
+      .catch(() => {
+        if (!cancelled) setProviders([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // The server-side OAuth callback redirects here with ?oauth=success once the
+  // session cookie is set, so wait for the `/auth/me` bootstrap before routing.
+  useEffect(() => {
+    if (oauthStatus !== 'success' || !authReady) return;
+    if (currentUser) {
+      addToast('Signed In', `Welcome, ${currentUser.name}.`, 'success');
+      navigate(getRoleHomeRoute(currentUser.activeRole), { replace: true });
+    } else {
+      setError('Sign-in could not be completed. Please try again.');
+    }
+  }, [oauthStatus, authReady, currentUser, navigate, addToast]);
+
+  // Already signed-in visitors do not need the login form.
+  useEffect(() => {
+    if (authReady && currentUser && oauthStatus !== 'success') {
+      navigate(getRoleHomeRoute(currentUser.activeRole), { replace: true });
+    }
+  }, [authReady, currentUser, oauthStatus, navigate]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setErrorCode(null);
+    setResendMessage(null);
+    setIsLoading(true);
+    try {
+      const result = await login(email, password);
+      if (!result.success) {
+        setError(result.error || 'Authentication failed.');
+        setErrorCode(result.errorCode ?? null);
+        return;
+      }
       if (result.requires2FA) {
         navigate('/two-factor');
         return;
       }
-
       navigate(getRoleHomeRoute(result.role || 'Author'));
-    }, 300);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  const handleDemoClick = (chipEmail: string, role: string) => {
-    const preferredRole =
-      role === 'Admin'
-        ? 'Admin'
-        : role.includes('Chair')
-        ? 'Chair'
-        : role.includes('Reviewer')
-        ? 'Reviewer'
-        : 'Author';
-    demoLogin(chipEmail, preferredRole);
-    navigate(getRoleHomeRoute(preferredRole));
-  };
-
-  const handleSocialSignIn = (provider: string) => {
-    demoLogin('author@university.edu');
-    addToast('Single Sign-On', `Authenticated via ${provider} as Dr. Elena Rostova.`, 'success');
-    navigate('/author/dashboard');
+  const handleSocialSignIn = (provider: OAuthProvider) => {
+    setError(null);
+    window.location.assign(getOAuthStartUrl(provider));
   };
 
   return (
@@ -82,10 +144,28 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
+          {errorCode === 'EMAIL_NOT_VERIFIED' && (
+            <div className="mt-2 space-y-2">
+              {resendMessage ? (
+                <p className="text-xs text-[#14532d] m-0">{resendMessage}</p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleResendVerification()}
+                  disabled={isResending}
+                  className="link text-xs bg-transparent border-0 p-0 cursor-pointer disabled:opacity-60"
+                >
+                  {isResending ? 'Sending new link...' : 'Resend verification e-mail'}
+                </button>
+              )}
+            </div>
+          )}
+
           <label>Email</label>
           <input
             type="email"
             required
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="name@university.edu"
@@ -95,9 +175,10 @@ export const LoginPage: React.FC = () => {
           <input
             type="password"
             required
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
+            placeholder="Enter your password"
           />
 
           <p className="mt-2.5">
@@ -110,19 +191,32 @@ export const LoginPage: React.FC = () => {
             {isLoading ? 'Signing in...' : 'Log in'}
           </button>
 
-          <div className="sep">or</div>
+          {providers.length > 0 && (
+            <>
+              <div className="sep">or</div>
 
-          <div className="row">
-            <button type="button" onClick={() => handleSocialSignIn('Microsoft')} className="btn o s">
-              Microsoft
-            </button>
-            <button type="button" onClick={() => handleSocialSignIn('Google')} className="btn o s">
-              Google
-            </button>
-            <button type="button" onClick={() => handleSocialSignIn('Institutional EduID')} className="btn o s">
-              Other
-            </button>
-          </div>
+              <div className="row">
+                {providers.includes('microsoft') && (
+                  <button
+                    type="button"
+                    onClick={() => handleSocialSignIn('microsoft')}
+                    className="btn o s"
+                  >
+                    Microsoft
+                  </button>
+                )}
+                {providers.includes('google') && (
+                  <button
+                    type="button"
+                    onClick={() => handleSocialSignIn('google')}
+                    className="btn o s"
+                  >
+                    Google
+                  </button>
+                )}
+              </div>
+            </>
+          )}
 
           <p className="mut text-center mt-4">
             New here?{' '}
@@ -133,29 +227,13 @@ export const LoginPage: React.FC = () => {
         </form>
       </div>
 
-      {/* One-Click Demo Personas Bar */}
       <div className="card p-4">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-[#17233D] mb-2.5">
-          <Users className="w-3.5 h-3.5 text-[#0045b7]" />
-          <span>Quick Demo Login (1-Click Persona Switch)</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-          {demoChips.map((chip) => (
-            <button
-              key={chip.email}
-              type="button"
-              onClick={() => handleDemoClick(chip.email, chip.role)}
-              className="p-2 rounded-lg bg-[#f8f9fb] border border-[#E3E7EC] hover:border-[#2f5fd0] hover:bg-[#f0f4fc] text-left transition-all group cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#17233D] group-hover:text-[#0045b7]">
-                  {chip.label}
-                </span>
-                <ArrowRight className="w-3 h-3 text-[#737685] group-hover:text-[#0045b7]" />
-              </div>
-              <p className="text-[10px] text-[#434653] truncate m-0">{chip.desc}</p>
-            </button>
-          ))}
+        <div className="flex items-start gap-2 text-xs text-[#434653]">
+          <ShieldCheck className="w-4 h-4 text-[#0045b7] shrink-0 mt-0.5" />
+          <p className="m-0 leading-relaxed">
+            Accounts are protected with hashed passwords, e-mail verification, optional
+            authenticator-app two-factor authentication, and server-side sessions.
+          </p>
         </div>
       </div>
     </div>

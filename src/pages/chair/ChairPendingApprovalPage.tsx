@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { isServerRecordId } from '../../services/conferenceApi';
 
 /**
  * Requester-facing list of conference proposals and their governance status.
@@ -13,7 +14,7 @@ export const ChairPendingApprovalPage: React.FC = () => {
   const navigate = useNavigate();
 
   const myRequests = currentUser
-    ? conferences.filter((c) => c.requesterId === currentUser.id)
+    ? conferences.filter((c) => isServerRecordId(c.id) && c.requesterId === currentUser.id)
     : [];
 
   const [selectedId, setSelectedId] = useState<string>(() => {

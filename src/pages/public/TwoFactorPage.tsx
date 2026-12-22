@@ -1,37 +1,46 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { getRoleHomeRoute } from '../../utils/routes';
+import { AlertCircle } from 'lucide-react';
 
 export const TwoFactorPage: React.FC = () => {
-  const { verify2FA, currentUser, addToast } = useApp();
+  const { verify2FA } = useApp();
   const navigate = useNavigate();
 
+  const [mode, setMode] = useState<'app' | 'recovery'>('app');
   const [code, setCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (mode === 'app' && code.length !== 6) {
+      setError('Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    if (mode === 'recovery' && recoveryCode.trim().length < 6) {
+      setError('Enter one of your saved recovery codes.');
+      return;
+    }
+
     setIsLoading(true);
-
-    setTimeout(() => {
-      setIsLoading(false);
-      const isValid = verify2FA(code);
-
-      if (!isValid) {
-        setError('Invalid two-factor code. (Tip: 000000 is intentionally rejected for testing).');
+    try {
+      const result =
+        mode === 'app'
+          ? await verify2FA({ code })
+          : await verify2FA({ recoveryCode: recoveryCode.trim() });
+      if (!result.success) {
+        setError(result.error || 'Verification failed. Please try again.');
         return;
       }
-
-      addToast('2FA Verified', 'Identity authenticated successfully.', 'success');
-      const role = currentUser?.activeRole || 'Author';
-      if (role === 'Admin') navigate('/admin/conferences');
-      else if (role === 'Chair') navigate('/chair/dashboard');
-      else if (role === 'Reviewer') navigate('/reviewer/dashboard');
-      else navigate('/author/dashboard');
-    }, 350);
+      navigate(getRoleHomeRoute(result.role || 'Author'));
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -43,7 +52,35 @@ export const TwoFactorPage: React.FC = () => {
 
       <div className="card box">
         <h2>Two-factor verification</h2>
-        <p className="mut">Enter the 6-digit code from your authenticator app.</p>
+
+        <div className="row mt-3">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('app');
+              setError(null);
+            }}
+            className={`role flex-1 text-left ${mode === 'app' ? 'on' : ''}`}
+          >
+            <div>
+              <b>Authenticator app</b>
+              <div className="mut">6-digit rotating code</div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('recovery');
+              setError(null);
+            }}
+            className={`role flex-1 text-left ${mode === 'recovery' ? 'on' : ''}`}
+          >
+            <div>
+              <b>Recovery code</b>
+              <div className="mut">Single-use backup code</div>
+            </div>
+          </button>
+        </div>
 
         {error && (
           <div className="mt-3 p-2.5 rounded-lg bg-[#ffdad6] border border-[#ba1a1a]/30 text-[#93000a] text-xs flex items-start gap-2">
@@ -53,40 +90,48 @@ export const TwoFactorPage: React.FC = () => {
         )}
 
         <form onSubmit={handleSubmit} className="mt-3 space-y-3">
-          <input
-            type="text"
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-            placeholder="482910"
-            aria-label="Code"
-            autoFocus
-            className="text-center font-mono"
-            style={{ fontSize: '26px', letterSpacing: '12px', textAlign: 'center' }}
-          />
+          {mode === 'app' ? (
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              placeholder="482910"
+              aria-label="Code"
+              autoFocus
+              className="text-center font-mono"
+              style={{ fontSize: '26px', letterSpacing: '12px', textAlign: 'center' }}
+            />
+          ) : (
+            <input
+              type="text"
+              autoComplete="off"
+              value={recoveryCode}
+              onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
+              placeholder="XXXX-XXXX-XXXX-XXXX"
+              aria-label="Recovery code"
+              autoFocus
+              className="text-center font-mono"
+              style={{ letterSpacing: '2px', textAlign: 'center' }}
+            />
+          )}
           <p className="mut text-center text-[11px]">
-            Tip: Enter any 6 digits to verify; 000000 triggers rejection.
+            {mode === 'app'
+              ? 'Open your authenticator app and enter the current code for AICMS.'
+              : 'Each recovery code can be used once. Entering one disables that code.'}
           </p>
 
-          <button type="submit" disabled={isLoading || code.length < 6} className="btn w mt-2">
+          <button
+            type="submit"
+            disabled={isLoading || (mode === 'app' ? code.length !== 6 : recoveryCode.trim().length < 6)}
+            className="btn w mt-2"
+          >
             {isLoading ? 'Verifying...' : 'Verify and log in'}
           </button>
 
-          <div className="flex items-center justify-between pt-2 text-xs">
-            <button
-              type="button"
-              onClick={() =>
-                addToast(
-                  'Security Code Dispatched',
-                  'A one-time backup code was sent to your Mock Email Outbox.',
-                  'info'
-                )
-              }
-              className="link inline-flex items-center gap-1"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Resend / backup code</span>
-            </button>
+          <div className="flex items-center justify-end pt-2 text-xs">
             <Link to="/login" className="link">
               Back to login
             </Link>

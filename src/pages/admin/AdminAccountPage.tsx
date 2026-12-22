@@ -4,7 +4,7 @@ import { useApp } from '../../store/AppContext';
 import { KeyRound, Bell, LogOut, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export const AdminAccountPage: React.FC = () => {
-  const { currentUser, changePassword, logout, addToast } = useApp();
+  const { currentUser, changePassword, logout } = useApp();
   const navigate = useNavigate();
 
   const [emailAlerts, setEmailAlerts] = useState(true);
@@ -32,17 +32,22 @@ export const AdminAccountPage: React.FC = () => {
     .slice(0, 2)
     .toUpperCase();
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(false);
+
+    if (newPassword.length < 8) {
+      setErrorMessage('New password must contain at least 8 characters.');
+      return;
+    }
 
     if (newPassword !== confirmPassword) {
       setErrorMessage('New password and confirmation do not match.');
       return;
     }
 
-    const res = changePassword(currentPassword, newPassword);
+    const res = await changePassword(currentPassword, newPassword);
     if (!res.success) {
       setErrorMessage(res.error || 'Unable to update password.');
       return;
@@ -52,7 +57,6 @@ export const AdminAccountPage: React.FC = () => {
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
-    addToast('Password Changed', 'Administrator credentials updated in audit trail.', 'success');
   };
 
   return (
@@ -96,8 +100,7 @@ export const AdminAccountPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  logout();
-                  navigate('/login');
+                  void logout().then(() => navigate('/login'));
                 }}
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
               >

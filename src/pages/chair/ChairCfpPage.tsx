@@ -69,7 +69,7 @@ export const ChairCfpPage: React.FC = () => {
     setTracks(tracks.filter((t) => t !== track));
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setValidationError(null);
     const retainedTopics = activeConference.cfp?.trackTopics
       ? Object.fromEntries(
@@ -100,7 +100,7 @@ export const ChairCfpPage: React.FC = () => {
       published: true,
     };
 
-    const res = updateCFP(activeConference.id, cfpPayload);
+    const res = await updateCFP(activeConference.id, cfpPayload);
     if (!res.success) {
       setValidationError(res.error || 'Date order inconsistency detected.');
     }

@@ -90,11 +90,28 @@ const RootRedirect: React.FC = () => {
   return <Navigate to={getRoleHomeRoute(currentUser.activeRole)} replace />;
 };
 
+// Holds route rendering until the initial `/auth/me` session check finishes so
+// protected layouts never redirect an already signed-in user to /login.
+const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { authReady } = useApp();
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f8f9fb] text-[#434653] text-sm">
+        Checking your secure session...
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+};
+
 export default function App() {
   return (
     <AppProvider>
       <HashRouter>
-        <Routes>
+        <AuthGate>
+          <Routes>
           {/* Index Route */}
           <Route path="/" element={<RootRedirect />} />
 
@@ -185,7 +202,8 @@ export default function App() {
 
           {/* Catch-all 404 Route */}
           <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+          </Routes>
+        </AuthGate>
       </HashRouter>
     </AppProvider>
   );

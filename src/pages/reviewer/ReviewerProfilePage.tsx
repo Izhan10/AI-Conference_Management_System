@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useApp } from '../../store/AppContext';
 
 export const ReviewerProfilePage: React.FC = () => {
-  const { currentUser, updateUserProfile, addToast } = useApp();
+  const { currentUser, updateUserProfile } = useApp();
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [name, setName] = useState(currentUser?.name || '');
   const [affiliation, setAffiliation] = useState(currentUser?.affiliation || '');
@@ -28,20 +29,19 @@ export const ReviewerProfilePage: React.FC = () => {
     'Formal Verification',
   ];
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateUserProfile({
+    setSaveError(null);
+    const res = await updateUserProfile({
       name: name.trim(),
       affiliation: affiliation.trim(),
       country: country.trim(),
       interests,
       coiInstitutions: cois,
     });
-    addToast(
-      'Reviewer Profile Saved',
-      'Expertise topics and conflicts of interest updated for paper matching.',
-      'success'
-    );
+    if (!res.success) {
+      setSaveError(res.error || 'Unable to save your reviewer profile.');
+    }
   };
 
   return (
@@ -229,6 +229,12 @@ export const ReviewerProfilePage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {saveError && (
+          <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+            {saveError}
+          </div>
+        )}
 
         <div className="flex justify-end gap-3">
           <button

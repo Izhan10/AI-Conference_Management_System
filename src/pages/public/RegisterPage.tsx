@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { AlertCircle } from 'lucide-react';
 
 export const RegisterPage: React.FC = () => {
   const { registerUser } = useApp();
@@ -12,22 +13,45 @@ export const RegisterPage: React.FC = () => {
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState(invitedEmail);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [affiliation, setAffiliation] = useState('');
   const [country, setCountry] = useState('Pakistan');
   const [interestsText, setInterestsText] = useState('Machine Learning, Distributed Systems');
   const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name || !email || !affiliation) return;
+    setError(null);
+
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
 
     const interests = interestsText
       .split(',')
       .map((i) => i.trim())
       .filter(Boolean);
 
-    registerUser(name, email, affiliation, country, interests);
-    setSubmitted(true);
+    setIsSubmitting(true);
+    try {
+      const result = await registerUser(name, email, password, affiliation, country, interests);
+      if (!result.success) {
+        setError(result.error || 'Unable to create your account.');
+        return;
+      }
+      setSubmitted(true);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (submitted) {
@@ -41,15 +65,16 @@ export const RegisterPage: React.FC = () => {
           <div className="ok-ic">@</div>
           <h2>Check your email</h2>
           <p className="text-[13px] text-[#434653] leading-relaxed">
-            We sent a verification link to <b className="text-[#17233D]">{email}</b> (available in the Mock Email Outbox). Click the link to activate your account.
+            We sent a verification link to <b className="text-[#17233D]">{email}</b>. Open the link
+            in that e-mail to activate your account. The link expires in 24 hours.
           </p>
           <div className="space-y-2 pt-2">
             <button
               type="button"
               className="btn w"
-              onClick={() => navigate(`/verify-email?email=${encodeURIComponent(email)}`)}
+              onClick={() => navigate('/verify-email')}
             >
-              Go to Verification Page
+              Verification help
             </button>
             <button type="button" className="btn o w" onClick={() => navigate('/login')}>
               Back to login
@@ -78,6 +103,13 @@ export const RegisterPage: React.FC = () => {
         )}
 
         <form onSubmit={handleSubmit}>
+          {error && (
+            <div className="mt-3 p-2.5 rounded-lg bg-[#ffdad6] border border-[#ba1a1a]/30 text-[#93000a] text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
           <label>Full name</label>
           <input
             type="text"
@@ -95,6 +127,35 @@ export const RegisterPage: React.FC = () => {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="ayesha.khan@university.edu"
           />
+
+          <div className="row">
+            <div>
+              <label>Password</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 8 characters"
+              />
+            </div>
+            <div>
+              <label>Confirm password</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter password"
+              />
+            </div>
+          </div>
 
           <div className="row">
             <div>
@@ -127,25 +188,13 @@ export const RegisterPage: React.FC = () => {
           />
 
           <p className="mut mt-2">
-            You will start with the Author role. We email a link to verify your address.
+            You will start with the Author role. We e-mail a one-time link to verify your address
+            before you can sign in.
           </p>
 
-          <button type="submit" className="btn w mt-2">
-            Create account
+          <button type="submit" disabled={isSubmitting} className="btn w mt-2">
+            {isSubmitting ? 'Creating account...' : 'Create account'}
           </button>
-
-          <div className="sep">or sign up with</div>
-          <div className="row">
-            <button type="button" onClick={() => navigate('/login')} className="btn o s">
-              Microsoft
-            </button>
-            <button type="button" onClick={() => navigate('/login')} className="btn o s">
-              Google
-            </button>
-            <button type="button" onClick={() => navigate('/login')} className="btn o s">
-              Other
-            </button>
-          </div>
 
           <p className="mut text-center mt-4">
             Already have an account?{' '}

@@ -1,13 +1,58 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { getApiErrorMessage } from '../../services/api';
+import {
+  getServerInvitationByToken,
+  isServerInvitationToken,
+  type PublicInvitationDto,
+} from '../../services/conferenceApi';
+
+const SERVER_STATUS_TO_UI: Record<PublicInvitationDto['status'], string> = {
+  PENDING: 'Pending',
+  ACCEPTED: 'Accepted',
+  DECLINED: 'Declined',
+  EXPIRED: 'Expired',
+  REVOKED: 'Revoked',
+};
 
 export const InviteReviewerPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
-  const { invitations, conferences, respondToInvitation, addToast } = useApp();
+  const { invitations, conferences, respondToInvitation } = useApp();
 
-  const invitation = invitations.find((i) => i.token === token) || {
+  const isServerToken = isServerInvitationToken(token);
+  const [serverInvitation, setServerInvitation] = useState<PublicInvitationDto | null>(null);
+  const [loading, setLoading] = useState(isServerToken);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isServerToken || !token) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    getServerInvitationByToken(token)
+      .then(({ invitation }) => {
+        if (!cancelled) setServerInvitation(invitation);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setLoadError(
+            getApiErrorMessage(error, 'This invitation link is invalid, expired, or unavailable.')
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isServerToken, token]);
+
+  // Prototype invitations live in localStorage; server invitations are fetched
+  // from the public token endpoint and never synthesized from a fallback.
+  const prototypeInvitation = invitations.find((i) => i.token === token) || {
     id: 'inv-temp',
     token: token || 'tok-cambridge-adams-774',
     email: 'reviewer@university.edu',
@@ -17,8 +62,37 @@ export const InviteReviewerPage: React.FC = () => {
     invitedBy: 'user-chair',
     invitedAt: '2026-11-01T10:00:00Z',
   };
+  const prototypeConference =
+    conferences.find((c) => c.id === prototypeInvitation.conferenceId) || conferences[0];
 
-  const conference = conferences.find((c) => c.id === invitation.conferenceId) || conferences[0];
+  const invitation = isServerToken && serverInvitation
+    ? {
+        id: serverInvitation.id,
+        token: token || '',
+        email: serverInvitation.email,
+        name: serverInvitation.name ?? undefined,
+        conferenceId: serverInvitation.conferenceId,
+        status: SERVER_STATUS_TO_UI[serverInvitation.status],
+        invitedAt: serverInvitation.invitedAt,
+      }
+    : prototypeInvitation;
+  const display =
+    isServerToken && serverInvitation
+      ? {
+          acronym: serverInvitation.conferenceAcronym,
+          name: serverInvitation.conferenceName,
+          year: serverInvitation.conferenceYear,
+          reviewDeadline: serverInvitation.reviewDeadline,
+          tracks:
+            conferences.find((c) => c.id === serverInvitation.conferenceId)?.cfp?.tracks || [],
+        }
+      : {
+          acronym: prototypeConference.acronym,
+          name: prototypeConference.name,
+          year: prototypeConference.year,
+          reviewDeadline: prototypeConference.cfp?.deadlines?.review || null,
+          tracks: prototypeConference.cfp?.tracks || [],
+        };
 
   const [acceptModalOpen, setAcceptModalOpen] = useState(false);
   const [declineModalOpen, setDeclineModalOpen] = useState(false);
@@ -26,7 +100,7 @@ export const InviteReviewerPage: React.FC = () => {
     'Heavy teaching workload and conflicting grant deadlines.'
   );
   const [declineConfirmed, setDeclineConfirmed] = useState(
-    invitation.status === 'Declined'
+    invitation.status === 'Declined' || invitation.status === 'Expired' || invitation.status === 'Revoked'
   );
 
   useEffect(() => {
@@ -40,22 +114,45 @@ export const InviteReviewerPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [acceptModalOpen, declineModalOpen, declineConfirmed]);
 
-  const handleConfirmAccept = () => {
-    respondToInvitation(invitation.token, 'Accepted');
+  const handleConfirmAccept = async () => {
+    const ok = await respondToInvitation(invitation.token, 'Accepted');
+    if (!ok) return;
     setAcceptModalOpen(false);
-    addToast(
-      'Invitation Accepted',
-      'Reviewer access activated immediately. Proceeding to onboarding tracker.',
-      'success'
-    );
     navigate(`/invite/${invitation.token}/accepted`);
   };
 
-  const handleConfirmDecline = () => {
-    respondToInvitation(invitation.token, 'Declined', declineReason);
+  const handleConfirmDecline = async () => {
+    const ok = await respondToInvitation(invitation.token, 'Declined', declineReason);
+    if (!ok) return;
     setDeclineConfirmed(true);
-    addToast('Invitation Declined', 'Decision transmitted to Program Chairs.', 'info');
   };
+
+  if (loading || loadError) {
+    return (
+      <div className="min-h-screen bg-[#f8f9fb] flex items-center justify-center p-4 md:p-8 font-sans">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-[#E3E7EC] p-8 text-center shadow-sm space-y-4">
+          <span className="material-symbols-outlined text-[40px] text-[#0045b7]">
+            {loading ? 'hourglass_top' : 'link_off'}
+          </span>
+          <h1 className="font-serif text-[22px] font-bold text-[#17233D]">
+            {loading ? 'Loading Invitation' : 'Invitation Unavailable'}
+          </h1>
+          <p className="text-[13px] text-[#434653]">
+            {loading
+              ? 'Verifying your reviewer invitation link…'
+              : loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="px-4 py-2 rounded-lg bg-[#17233D] text-white text-[12px] font-semibold cursor-pointer"
+          >
+            Return to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f8f9fb] flex items-center justify-center p-4 md:p-8 font-sans">
@@ -86,7 +183,7 @@ export const InviteReviewerPage: React.FC = () => {
               </h1>
 
               <p className="text-[14px] text-slate-300 leading-relaxed">
-                {conference.acronym} {conference.year}: {conference.name}
+                {display.acronym} {display.year}: {display.name}
               </p>
             </div>
           </div>
@@ -106,7 +203,7 @@ export const InviteReviewerPage: React.FC = () => {
             <div className="flex items-center justify-between p-3 rounded-lg bg-white/5 border border-white/10">
               <span className="text-[12px] text-slate-300">Review Deadline</span>
               <span className="text-[13px] font-semibold text-[#FEF3C7]">
-                {conference.cfp?.deadlines?.review || '2026-12-05'}
+                {display.reviewDeadline || 'Published in Call for Papers'}
               </span>
             </div>
           </div>
@@ -126,7 +223,10 @@ export const InviteReviewerPage: React.FC = () => {
                   Confidential Peer Review Request
                 </span>
                 <h2 className="font-serif text-[20px] font-bold text-[#17233D] mt-0.5">
-                  Tracks: {(conference.cfp?.tracks || ['Main Research Track']).slice(0, 2).join(' & ')}
+                  Tracks:{' '}
+                  {display.tracks.length
+                    ? display.tracks.slice(0, 2).join(' & ')
+                    : 'Program Committee Tracks'}
                 </h2>
               </div>
               <span
@@ -149,7 +249,7 @@ export const InviteReviewerPage: React.FC = () => {
               <p>
                 On behalf of the Program Committee for{' '}
                 <strong>
-                  {conference.acronym} {conference.year}
+                  {display.acronym} {display.year}
                 </strong>
                 , we are pleased to invite you to serve as a Peer Reviewer for the upcoming evaluation cycle. Your expertise is critical to upholding technical rigor across participating tracks.
               </p>
@@ -166,7 +266,7 @@ export const InviteReviewerPage: React.FC = () => {
                   <li>Strict double-blind integrity and conflict-of-interest screening</li>
                   <li>
                     Review window closes:{' '}
-                    <strong>{conference.cfp?.deadlines?.review || 'December 05, 2026'}</strong>
+                    <strong>{display.reviewDeadline || 'Published in Call for Papers'}</strong>
                   </li>
                   <li>Direct reviewer role activation upon invitation acceptance</li>
                 </ul>
@@ -183,22 +283,28 @@ export const InviteReviewerPage: React.FC = () => {
               &larr; Return to Sign In
             </button>
 
-            <div className="flex items-center gap-3 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setDeclineModalOpen(true)}
-                className="flex-1 sm:flex-none px-5 py-2.5 rounded-lg border border-[#E3E7EC] text-[#ba1a1a] hover:bg-[#ffdad6]/40 text-[13px] font-semibold transition-colors cursor-pointer"
-              >
-                Decline Invitation
-              </button>
-              <button
-                type="button"
-                onClick={() => setAcceptModalOpen(true)}
-                className="flex-1 sm:flex-none px-6 py-2.5 rounded-lg bg-[#2f5fd0] hover:bg-[#244DB0] text-white text-[13px] font-semibold shadow-sm transition-colors cursor-pointer"
-              >
-                Accept Review Invitation
-              </button>
-            </div>
+            {invitation.status === 'Pending' ? (
+              <div className="flex items-center gap-3 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setDeclineModalOpen(true)}
+                  className="flex-1 sm:flex-none px-5 py-2.5 rounded-lg border border-[#E3E7EC] text-[#ba1a1a] hover:bg-[#ffdad6]/40 text-[13px] font-semibold transition-colors cursor-pointer"
+                >
+                  Decline Invitation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAcceptModalOpen(true)}
+                  className="flex-1 sm:flex-none px-6 py-2.5 rounded-lg bg-[#2f5fd0] hover:bg-[#244DB0] text-white text-[13px] font-semibold shadow-sm transition-colors cursor-pointer"
+                >
+                  Accept Review Invitation
+                </button>
+              </div>
+            ) : (
+              <p className="text-[12px] font-medium text-[#737685]">
+                This invitation has already been {invitation.status.toLowerCase()}.
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -213,7 +319,7 @@ export const InviteReviewerPage: React.FC = () => {
             <p className="text-[13px] text-[#434653] leading-relaxed">
               Accepting this invitation activates your Reviewer permissions immediately for{' '}
               <strong>
-                {conference.acronym} {conference.year}
+                {display.acronym} {display.year}
               </strong>{' '}
               and records your commitment in the Program Committee ledger.
             </p>

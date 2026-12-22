@@ -59,8 +59,7 @@ export const RequestsLayout: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              logout();
-              navigate('/login');
+              void logout().then(() => navigate('/login'));
             }}
             className="text-xs font-semibold text-[#525e7b] hover:text-[#ba1a1a] cursor-pointer"
           >

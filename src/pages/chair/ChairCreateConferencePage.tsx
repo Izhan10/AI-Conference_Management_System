@@ -55,7 +55,7 @@ export const ChairCreateConferencePage: React.FC = () => {
     setTracks(tracks.filter((t) => t !== trackToRemove));
   };
 
-  const handleSubmitCharter = () => {
+  const handleSubmitCharter = async () => {
     if (!name.trim() || !acronym.trim() || !contactEmail.trim()) {
       addToast('Validation Failed', 'Provide conference full title, acronym, and secretariat email.', 'warning');
       return;
@@ -79,8 +79,8 @@ export const ChairCreateConferencePage: React.FC = () => {
     }
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      createConference({
+    try {
+      const created = await createConference({
         name: name.trim(),
         acronym: acronym.trim(),
         description: description.trim(),
@@ -110,9 +110,10 @@ export const ChairCreateConferencePage: React.FC = () => {
           published: false,
         },
       });
+      if (created) navigate('/requests');
+    } finally {
       setIsSubmitting(false);
-      navigate('/requests');
-    }, 350);
+    }
   };
 
   return (

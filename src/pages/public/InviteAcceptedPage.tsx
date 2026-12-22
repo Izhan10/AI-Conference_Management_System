@@ -1,13 +1,48 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { getApiErrorMessage } from '../../services/api';
+import {
+  getServerInvitationByToken,
+  isServerInvitationToken,
+  type PublicInvitationDto,
+} from '../../services/conferenceApi';
 
 export const InviteAcceptedPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
-  const { invitations, conferences, demoLogin, addToast, activeConference } = useApp();
+  const { invitations, conferences, currentUser, addToast, activeConference } = useApp();
 
-  const invitation = invitations.find((i) => i.token === token) || {
+  const isServerToken = isServerInvitationToken(token);
+  const [serverInvitation, setServerInvitation] = useState<PublicInvitationDto | null>(null);
+  const [loading, setLoading] = useState(isServerToken);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isServerToken || !token) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    getServerInvitationByToken(token)
+      .then(({ invitation }) => {
+        if (!cancelled) setServerInvitation(invitation);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setLoadError(
+            getApiErrorMessage(error, 'This invitation link is invalid, expired, or unavailable.')
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isServerToken, token]);
+
+  const prototypeInvitation = invitations.find((i) => i.token === token) || {
     id: 'inv-temp',
     token: token || 'tok-cambridge-adams-774',
     email: 'reviewer@university.edu',
@@ -17,18 +52,79 @@ export const InviteAcceptedPage: React.FC = () => {
     invitedBy: 'user-chair',
     invitedAt: '2026-11-01T10:00:00Z',
   };
+  const prototypeConference =
+    conferences.find((c) => c.id === prototypeInvitation.conferenceId) || activeConference;
 
-  const conference =
-    conferences.find((c) => c.id === invitation.conferenceId) || activeConference;
+  const invitation =
+    isServerToken && serverInvitation
+      ? {
+          email: serverInvitation.email,
+          name: serverInvitation.name,
+          conferenceId: serverInvitation.conferenceId,
+        }
+      : prototypeInvitation;
+  const display =
+    isServerToken && serverInvitation
+      ? {
+          acronym: serverInvitation.conferenceAcronym,
+          year: serverInvitation.conferenceYear,
+          name: serverInvitation.conferenceName,
+          track:
+            conferences.find((c) => c.id === serverInvitation.conferenceId)?.cfp?.tracks?.[0] ||
+            'Program Committee',
+        }
+      : {
+          acronym: prototypeConference.acronym,
+          year: prototypeConference.year,
+          name: prototypeConference.name,
+          track: prototypeConference.cfp?.tracks?.[0] || 'Main Research Track',
+        };
+
+  if (loading || loadError) {
+    return (
+      <div className="min-h-screen bg-[#f8f9fb] flex items-center justify-center p-4 md:p-8 font-sans">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-[#E3E7EC] p-8 text-center shadow-sm space-y-4">
+          <span className="material-symbols-outlined text-[40px] text-[#0045b7]">
+            {loading ? 'hourglass_top' : 'link_off'}
+          </span>
+          <h1 className="font-serif text-[22px] font-bold text-[#17233D]">
+            {loading ? 'Loading Invitation' : 'Invitation Unavailable'}
+          </h1>
+          <p className="text-[13px] text-[#434653]">
+            {loading ? 'Verifying your reviewer invitation…' : loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="px-4 py-2 rounded-lg bg-[#17233D] text-white text-[12px] font-semibold cursor-pointer"
+          >
+            Return to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleCompleteRegistration = () => {
-    demoLogin(invitation.email, 'Reviewer');
+    if (currentUser) {
+      if (currentUser.activeRole !== 'Reviewer') {
+        addToast(
+          'Reviewer Workspace Unavailable',
+          'Sign in with the invited reviewer account to configure its expertise and COI profile.',
+          'info'
+        );
+        navigate('/login');
+        return;
+      }
+      navigate('/reviewer/profile');
+      return;
+    }
     addToast(
-      'Reviewer Profile Ready',
-      `Welcome ${invitation.name || invitation.email}. Configure your expertise tracks and COI list.`,
-      'success'
+      'Sign In Required',
+      `Sign in with ${invitation.email} (or create an account with that e-mail) to complete your reviewer profile.`,
+      'info'
     );
-    navigate('/reviewer/profile');
+    navigate('/login');
   };
 
   return (
@@ -99,10 +195,10 @@ export const InviteAcceptedPage: React.FC = () => {
                 Conference &amp; Track
               </span>
               <p className="text-[14px] font-bold text-[#17233D] mt-0.5">
-                {conference.acronym} {conference.year}
+                {display.acronym} {display.year}
               </p>
               <p className="text-[12px] text-[#484f59]">
-                Track: {conference.cfp?.tracks?.[0] || 'Main Research Track'}
+                Track: {display.track}
               </p>
             </div>
             <div>
