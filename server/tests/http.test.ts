@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import pino from 'pino';
 import request from 'supertest';
 import { createApp } from '../src/http/app.js';
 import { createLogger } from '../src/config/logger.js';
+import { isLoopbackRequest } from '../src/http/routes/mailOutbox.js';
 import { testConfig } from './helpers/database.js';
 
 const makeApp = (overrides: NodeJS.ProcessEnv = {}, checkDatabase = vi.fn(async () => {})) => {
@@ -145,6 +149,93 @@ describe('HTTP foundation', () => {
     const limited = await request(app).get('/api/v1/health/live');
     expect(limited.status).toBe(429);
     expect(limited.body.error.code).toBe('RATE_LIMITED');
+  });
+
+  it('lists file-transport outbox messages newest first', async () => {
+    const outbox = await mkdtemp(path.join(tmpdir(), 'aicms-outbox-'));
+    try {
+      await writeFile(
+        path.join(outbox, 'older.json'),
+        JSON.stringify({
+          to: 'older@example.test',
+          subject: 'Older message',
+          text: 'Older body',
+          createdAt: '2026-01-01T10:00:00.000Z',
+        })
+      );
+      await writeFile(
+        path.join(outbox, 'newer.json'),
+        JSON.stringify({
+          to: 'newer@example.test',
+          subject: 'Newer message',
+          text: 'Verify at https://app.example.test/#/verify-email?token=abc123',
+          createdAt: '2026-01-02T10:00:00.000Z',
+        })
+      );
+      await writeFile(path.join(outbox, 'notes.txt'), 'ignored');
+      await writeFile(path.join(outbox, 'broken.json'), '{not json');
+
+      const { app } = makeApp({ MAIL_OUTBOX_DIR: outbox });
+      const response = await request(app).get('/api/v1/dev/mail-outbox');
+
+      expect(response.status).toBe(200);
+      expect(response.body.data.messages).toHaveLength(2);
+      expect(response.body.data.messages.map((m: { subject: string }) => m.subject)).toEqual([
+        'Newer message',
+        'Older message',
+      ]);
+      expect(response.body.data.messages[0]).toMatchObject({
+        to: 'newer@example.test',
+        body: 'Verify at https://app.example.test/#/verify-email?token=abc123',
+        date: '2026-01-02T10:00:00.000Z',
+      });
+    } finally {
+      await rm(outbox, { recursive: true, force: true });
+    }
+  });
+
+  it('returns an empty outbox list when the outbox directory does not exist', async () => {
+    const { app } = makeApp({
+      MAIL_OUTBOX_DIR: path.join(tmpdir(), `aicms-missing-outbox-${Date.now()}`),
+    });
+    const response = await request(app).get('/api/v1/dev/mail-outbox');
+    expect(response.status).toBe(200);
+    expect(response.body.data.messages).toEqual([]);
+  });
+
+  it('does not expose the outbox endpoint with the SMTP transport', async () => {
+    const { app } = makeApp({
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_URL: 'smtp://mailer:smtp-secret@smtp.example.test:25',
+    });
+    const response = await request(app).get('/api/v1/dev/mail-outbox');
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('ROUTE_NOT_FOUND');
+  });
+
+  it('does not expose the outbox endpoint in production', async () => {
+    const { app } = makeApp({
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://app.example.test',
+      AUTH_SECRET: 's'.repeat(48),
+      TWO_FACTOR_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_URL: 'smtps://mailer:smtp-secret@smtp.example.test:465',
+    });
+    const response = await request(app).get('/api/v1/dev/mail-outbox');
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('ROUTE_NOT_FOUND');
+  });
+
+  it('only treats loopback addresses as local outbox callers', () => {
+    const withAddress = (remoteAddress?: string) =>
+      ({ socket: { remoteAddress } }) as unknown as Parameters<typeof isLoopbackRequest>[0];
+
+    expect(isLoopbackRequest(withAddress('127.0.0.1'))).toBe(true);
+    expect(isLoopbackRequest(withAddress('::1'))).toBe(true);
+    expect(isLoopbackRequest(withAddress('::ffff:127.0.0.1'))).toBe(true);
+    expect(isLoopbackRequest(withAddress('203.0.113.5'))).toBe(false);
+    expect(isLoopbackRequest(withAddress(undefined))).toBe(false);
   });
 
   it('never writes secrets, headers, query strings, or raw error messages to logs', async () => {

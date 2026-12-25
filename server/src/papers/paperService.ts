@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import {
   AnonymizationStatus,
+  AssignmentStatus,
   CoAuthorInvitationStatus,
   ConferenceRole,
+  EmailType,
   FileAccessClass,
   MembershipStatus,
   PaperFileKind,
@@ -17,12 +20,29 @@ import {
 import type { UserWithRoles } from '../auth/authService.js';
 import type { AppConfig } from '../config/env.js';
 import type { Mailer } from '../services/mailer.js';
+import { sendTransactionalEmail } from '../services/transactionalEmail.js';
+import { redactAuthorInfo } from './anonymization.js';
 import { AppError } from '../http/errors.js';
 import {
   getActiveMembership,
+  hasConferenceRole,
   requireConferenceAccess,
   requireVerifiedEmail,
 } from '../conferences/authorization.js';
+
+export interface AnonymizationInput {
+  authorBlockFound: boolean;
+  redactedItems: string[];
+  warning?: string;
+}
+
+export interface PaperManuscriptInput {
+  originalFileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  contentBase64?: string;
+}
 
 export interface PaperInput {
   conferenceId: string;
@@ -33,13 +53,9 @@ export interface PaperInput {
   paperType: string;
   authors: Array<{ name: string; email: string; affiliation?: string; country?: string; isCorresponding?: boolean }>;
   coiInstitutions?: string[];
-  manuscript: {
-    originalFileName: string;
-    mimeType: string;
-    sizeBytes: number;
-    sha256: string;
-    contentBase64?: string;
-  };
+  manuscript: PaperManuscriptInput;
+  anonymizedManuscript?: PaperManuscriptInput;
+  anonymization?: AnonymizationInput;
   supplementaryFiles?: Array<{ originalFileName: string; mimeType: string; sizeBytes: number; sha256: string; contentBase64?: string }>;
   note?: string;
 }
@@ -50,7 +66,10 @@ export interface PaperUpdateInput {
   keywords?: string[];
   trackId?: string;
   paperType?: string;
-  manuscript?: PaperInput['manuscript'];
+  authors?: PaperInput['authors'];
+  manuscript?: PaperManuscriptInput;
+  anonymizedManuscript?: PaperManuscriptInput;
+  anonymization?: AnonymizationInput;
   note?: string;
 }
 
@@ -111,6 +130,26 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
   logger: Logger;
   mailer: Mailer;
 }) => {
+  let objectStorageClient: S3Client | undefined;
+  const getObjectStorageClient = (): S3Client => {
+    if (objectStorageClient) return objectStorageClient;
+    const endpoint = process.env.AWS_ENDPOINT_URL_S3;
+    const region = process.env.AWS_REGION;
+    const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+    const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+    if (!endpoint || !region || !accessKeyId || !secretAccessKey) {
+      throw new Error('Object storage requires AWS_ENDPOINT_URL_S3, AWS_REGION and AWS credentials.');
+    }
+    objectStorageClient = new S3Client({
+      endpoint,
+      region,
+      credentials: { accessKeyId, secretAccessKey },
+      forcePathStyle: true,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+    });
+    return objectStorageClient;
+  };
+
   const writePrivateFile = async (
     paperId: string,
     version: number,
@@ -118,17 +157,38 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
     fileName: string,
     bytes: Buffer
   ): Promise<string> => {
+    const key = `${randomBytes(16).toString('hex')}-${safeStorageName(fileName)}`;
+    const storageKey = `papers/${paperId}/v${version}/${kind}/${key}`;
+    if (config.storageBucket) {
+      await getObjectStorageClient().send(
+        new PutObjectCommand({
+          Bucket: config.storageBucket,
+          Key: storageKey,
+          Body: bytes,
+          ContentType: 'application/octet-stream',
+        })
+      );
+      return storageKey;
+    }
     const directory = path.join(config.storageRoot, 'papers', paperId, `v${version}`, kind);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    const key = `${randomBytes(16).toString('hex')}-${safeStorageName(fileName)}`;
     await writeFile(path.join(directory, key), bytes, { mode: 0o600 });
-    return path.join('papers', paperId, `v${version}`, kind, key).replace(/\\/g, '/');
+    return storageKey;
   };
 
   const readPrivateFile = async (storageKey: string): Promise<Buffer> => {
     const normalized = storageKey.replace(/\\/g, '/');
     if (!normalized.startsWith('papers/') || normalized.includes('..')) {
       throw new AppError(400, 'INVALID_STORAGE_KEY', 'Invalid private file key.');
+    }
+    if (config.storageBucket) {
+      const result = await getObjectStorageClient().send(
+        new GetObjectCommand({ Bucket: config.storageBucket, Key: normalized })
+      );
+      if (!result.Body) {
+        throw new AppError(404, 'PAPER_FILE_NOT_FOUND', 'Paper file content is unavailable.');
+      }
+      return Buffer.from(await result.Body.transformToByteArray());
     }
     return readFile(path.join(config.storageRoot, ...normalized.split('/')));
   };
@@ -180,6 +240,321 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       : new Date(`${cfp.cameraReadyDeadline}T23:59:59.999Z`);
   };
 
+  type ResolvedPaperAuthor = {
+    name: string;
+    email: string;
+    affiliation: string;
+    country: string;
+    isCorresponding: boolean;
+    userId: string | null;
+  };
+  type CoAuthorInviteToSend = { email: string; name: string; token: string };
+
+  const resolveAuthors = async (
+    actor: UserWithRoles,
+    inputAuthors: PaperInput['authors']
+  ): Promise<ResolvedPaperAuthor[]> => {
+    const authors = inputAuthors.map((author, index) => ({
+      name: author.name.trim(),
+      email: author.email.trim().toLowerCase(),
+      affiliation: author.affiliation?.trim() ?? '',
+      country: author.country?.trim() ?? '',
+      isCorresponding: author.isCorresponding ?? index === 0,
+    }));
+    const emails = authors.map((author) => author.email);
+    if (new Set(emails).size !== emails.length) {
+      throw new AppError(400, 'DUPLICATE_AUTHOR', 'Each author must have a distinct e-mail address.');
+    }
+    if (!emails.includes(actor.email.toLowerCase())) {
+      throw new AppError(400, 'SUBMITTER_NOT_AUTHOR', 'The submitting account must be included in the author list.');
+    }
+
+    const users = await prisma.user.findMany({
+      where: { email: { in: emails, mode: 'insensitive' }, deletedAt: null },
+    });
+    const usersByEmail = new Map(users.map((user) => [user.email.toLowerCase(), user]));
+    usersByEmail.set(actor.email.toLowerCase(), actor);
+
+    return authors.map((author) => {
+      const user = usersByEmail.get(author.email);
+      return user
+        ? {
+            ...author,
+            name: user.name,
+            email: user.email.toLowerCase(),
+            affiliation: user.affiliation,
+            country: user.country,
+            userId: user.id,
+          }
+        : { ...author, userId: null };
+    });
+  };
+
+  const syncPaperAuthors = async (
+    tx: Prisma.TransactionClient,
+    paperId: string,
+    conferenceId: string,
+    actor: UserWithRoles,
+    authors: ResolvedPaperAuthor[]
+  ): Promise<CoAuthorInviteToSend[]> => {
+    const now = new Date();
+    const emails = authors.map((author) => author.email);
+    const invitationsToSend: CoAuthorInviteToSend[] = [];
+
+    await tx.paperAuthor.deleteMany({ where: { paperId, email: { notIn: emails } } });
+    await tx.coAuthorInvitation.updateMany({
+      where: { paperId, status: CoAuthorInvitationStatus.PENDING, email: { notIn: emails } },
+      data: { status: CoAuthorInvitationStatus.EXPIRED, respondedAt: now },
+    });
+
+    for (const [authorOrder, author] of authors.entries()) {
+      await tx.paperAuthor.upsert({
+        where: { paperId_email: { paperId, email: author.email } },
+        create: {
+          paperId,
+          userId: author.userId,
+          name: author.name,
+          email: author.email,
+          affiliation: author.affiliation,
+          country: author.country,
+          isCorresponding: author.isCorresponding || authorOrder === 0,
+          authorOrder,
+          linkedAt: author.userId ? now : null,
+        },
+        update: {
+          userId: author.userId,
+          name: author.name,
+          email: author.email,
+          affiliation: author.affiliation,
+          country: author.country,
+          isCorresponding: author.isCorresponding || authorOrder === 0,
+          authorOrder,
+          linkedAt: author.userId ? now : null,
+        },
+      });
+
+      if (author.userId) {
+        await tx.coAuthorInvitation.updateMany({
+          where: { paperId, email: author.email, status: CoAuthorInvitationStatus.PENDING },
+          data: {
+            status: CoAuthorInvitationStatus.ACCEPTED,
+            acceptedById: author.userId,
+            respondedAt: now,
+          },
+        });
+        if (author.userId === actor.id) continue;
+
+        await tx.conferenceMembership.upsert({
+          where: { userId_conferenceId: { userId: author.userId, conferenceId } },
+          update: {
+            status: MembershipStatus.ACTIVE,
+            roles: { createMany: { data: [{ role: ConferenceRole.AUTHOR }], skipDuplicates: true } },
+          },
+          create: {
+            userId: author.userId,
+            conferenceId,
+            status: MembershipStatus.ACTIVE,
+            roles: { create: { role: ConferenceRole.AUTHOR } },
+          },
+        });
+        await tx.notification.create({
+          data: {
+            userId: author.userId,
+            conferenceId,
+            type: NotificationType.SUBMISSION,
+            title: `Added as co-author: ${paperId}`,
+            message: `${actor.name} added you as a co-author. The paper is available in your Author workspace.`,
+            link: `/author/papers/${paperId}`,
+          },
+        });
+        continue;
+      }
+
+      const pending = await tx.coAuthorInvitation.findFirst({
+        where: {
+          paperId,
+          email: author.email,
+          status: CoAuthorInvitationStatus.PENDING,
+          expiresAt: { gt: now },
+        },
+        select: { id: true },
+      });
+      if (pending) continue;
+
+      await tx.coAuthorInvitation.updateMany({
+        where: { paperId, email: author.email, status: CoAuthorInvitationStatus.PENDING },
+        data: { status: CoAuthorInvitationStatus.EXPIRED, respondedAt: now },
+      });
+      const token = randomBytes(32).toString('base64url');
+      await tx.coAuthorInvitation.create({
+        data: {
+          paperId,
+          email: author.email,
+          name: author.name || null,
+          tokenHash: sha256Hex(token),
+          invitedById: actor.id,
+          status: CoAuthorInvitationStatus.PENDING,
+          expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+        },
+      });
+      invitationsToSend.push({ email: author.email, name: author.name, token });
+    }
+
+    return invitationsToSend;
+  };
+
+  const storeManuscriptPair = async (
+    tx: Prisma.TransactionClient,
+    input: {
+      paperId: string;
+      versionId: string;
+      version: number;
+      conferenceId: string;
+      conferenceName: string;
+      paperReference: string;
+      chairId: string | null;
+      actorId: string;
+      originalFile: PaperManuscriptInput;
+      originalBytes: Buffer;
+      originalSha256: string;
+      originalKind: 'ORIGINAL_MANUSCRIPT' | 'REVISION';
+      maxFileSizeBytes: number;
+      anonymizedManuscript?: PaperManuscriptInput;
+      anonymization?: AnonymizationInput;
+    }
+  ) => {
+    let reviewerCopy: { bytes: Buffer; sha256: string } | null = null;
+    let authorBlockFound = input.anonymization?.authorBlockFound ?? false;
+    const redactedItems = input.anonymization?.redactedItems ?? [];
+    let warning = input.anonymization?.warning?.trim() || '';
+    let status: AnonymizationStatus = AnonymizationStatus.FAILED;
+
+    if (input.anonymizedManuscript) {
+      try {
+        reviewerCopy = decodeAndVerifyFile(input.anonymizedManuscript, input.maxFileSizeBytes);
+        if (reviewerCopy.sha256 === input.originalSha256) {
+          reviewerCopy = null;
+          warning = 'The reviewer copy matched the original manuscript and was withheld.';
+        } else if (authorBlockFound && !warning) {
+          status = AnonymizationStatus.COMPLETED;
+        } else {
+          status = AnonymizationStatus.NEEDS_MANUAL_REVIEW;
+          warning ||= 'The author block could not be confirmed as anonymized.';
+        }
+      } catch {
+        reviewerCopy = null;
+        warning = 'The uploaded reviewer copy failed integrity validation.';
+      }
+    } else {
+      warning ||= 'An anonymized reviewer copy was not produced.';
+    }
+
+    const originalStorageKey = await writePrivateFile(
+      input.paperId,
+      input.version,
+      input.originalKind === 'REVISION' ? 'revision' : 'original',
+      input.originalFile.originalFileName,
+      input.originalBytes
+    );
+    const original = await tx.paperFile.create({
+      data: {
+        paperId: input.paperId,
+        versionId: input.versionId,
+        kind: input.originalKind,
+        accessClass: FileAccessClass.AUTHOR_CHAIR_PRIVATE,
+        storageKey: originalStorageKey,
+        originalFileName: input.originalFile.originalFileName,
+        mimeType: 'application/pdf',
+        sizeBytes: input.originalBytes.length,
+        sha256: input.originalSha256,
+        uploadedById: input.actorId,
+        anonymizationStatus: status,
+        redactedItems,
+        authorBlockFound,
+        anonymizationWarning: warning || null,
+      },
+    });
+
+    let reviewerFile = null;
+    if (reviewerCopy) {
+      const safeName = `review-copy-v${input.version}.pdf`;
+      const storageKey = await writePrivateFile(
+        input.paperId,
+        input.version,
+        'anonymized',
+        safeName,
+        reviewerCopy.bytes
+      );
+      reviewerFile = await tx.paperFile.create({
+        data: {
+          paperId: input.paperId,
+          versionId: input.versionId,
+          kind: PaperFileKind.ANONYMIZED_MANUSCRIPT,
+          accessClass: FileAccessClass.REVIEWER_SAFE,
+          storageKey,
+          originalFileName: safeName,
+          mimeType: 'application/pdf',
+          sizeBytes: reviewerCopy.bytes.length,
+          sha256: reviewerCopy.sha256,
+          uploadedById: input.actorId,
+          sourceFileId: original.id,
+          anonymizationStatus: status,
+          redactedItems,
+          authorBlockFound,
+          anonymizationWarning: warning || null,
+        },
+      });
+    }
+
+    if (status !== AnonymizationStatus.COMPLETED) {
+      logger.warn(
+        { paperId: input.paperId, version: input.version, status },
+        'Reviewer-safe manuscript is unavailable pending Chair review'
+      );
+      if (input.chairId) {
+        await tx.notification.create({
+          data: {
+            userId: input.chairId,
+            conferenceId: input.conferenceId,
+            type: NotificationType.SUBMISSION,
+            title: `Manuscript anonymization needs review: ${input.paperReference}`,
+            message: `Reviewer access to ${input.paperReference} (${input.conferenceName}) is blocked for version ${input.version}. ${warning}`,
+            link: `/chair/papers/${input.paperId}`,
+          },
+        });
+      }
+    }
+
+    return { originalFile: original, reviewerFile, status, warning };
+  };
+
+  const sendCoAuthorInvitations = async (
+    paper: { id: string; reference: string; title: string; conferenceId: string },
+    invitations: CoAuthorInviteToSend[]
+  ): Promise<void> => {
+    for (const invitation of invitations) {
+      const link = `${config.appUrl}/#/invite/co-author/${encodeURIComponent(invitation.token)}`;
+      await sendTransactionalEmail({
+        prisma,
+        mailer,
+        logger,
+        conferenceId: paper.conferenceId,
+        to: invitation.email,
+        type: EmailType.INVITATION,
+        templateKey: 'paper.co_author_invitation',
+        subject: `Co-author invitation — ${paper.reference}`,
+        text: [
+          `Hello ${invitation.name || 'Colleague'},`,
+          '',
+          `You have been invited to co-author ${paper.reference}: ${paper.title}.`,
+          `Open this link to register or sign in with the invited e-mail address: ${link}`,
+          '',
+          'The link expires in 7 days.',
+        ].join('\n'),
+      });
+    }
+  };
+
   const createSubmission = async (actor: UserWithRoles, input: PaperInput) => {
     requireVerifiedEmail(actor);
     await requireConferenceAccess(prisma, actor, input.conferenceId);
@@ -207,27 +582,11 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       throw new AppError(400, 'INVALID_PAPER_TYPE', 'The selected paper type is not allowed by the CFP.');
     }
 
-    const submitterEmail = actor.email.toLowerCase();
-    const authors = input.authors.map((author) => ({
-      ...author,
-      name: author.name.trim(),
-      email: author.email.trim().toLowerCase(),
-      affiliation: author.affiliation?.trim() ?? '',
-      country: author.country?.trim() ?? '',
-      isCorresponding: author.isCorresponding ?? false,
-    }));
-    if (!authors.some((author) => author.email === submitterEmail)) {
-      throw new AppError(400, 'SUBMITTER_NOT_AUTHOR', 'The submitting account must be included in the author list.');
-    }
-    const uniqueEmails = new Set(authors.map((author) => author.email));
-    if (uniqueEmails.size !== authors.length) {
-      throw new AppError(400, 'DUPLICATE_AUTHOR', 'Each author must have a distinct e-mail address.');
-    }
-
+    const authors = await resolveAuthors(actor, input.authors);
     const { bytes, sha256 } = decodeAndVerifyFile(input.manuscript, conference.cfp.maxFileSizeBytes);
 
     const reference = `P-${randomBytes(5).toString('hex').toUpperCase()}`;
-    const paper = await prisma.$transaction(async (tx) => {
+    const { paper, invitations } = await prisma.$transaction(async (tx) => {
       const created = await tx.paper.create({
         data: {
           reference,
@@ -248,11 +607,18 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
               country: author.country,
               isCorresponding: author.isCorresponding || index === 0,
               authorOrder: index,
-              userId: author.email === submitterEmail ? actor.id : undefined,
+              userId: author.userId ?? undefined,
             })),
           },
         },
       });
+      const invitations = await syncPaperAuthors(
+        tx,
+        created.id,
+        input.conferenceId,
+        actor,
+        authors
+      );
 
       const version = await tx.paperVersion.create({
         data: {
@@ -265,21 +631,22 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
         },
       });
 
-      const storageKey = await writePrivateFile(created.id, 1, 'original', input.manuscript.originalFileName, bytes);
-      await tx.paperFile.create({
-        data: {
-          paperId: created.id,
-          versionId: version.id,
-          kind: PaperFileKind.ORIGINAL_MANUSCRIPT,
-          accessClass: FileAccessClass.AUTHOR_CHAIR_PRIVATE,
-          storageKey,
-          originalFileName: input.manuscript.originalFileName,
-          mimeType: 'application/pdf',
-          sizeBytes: bytes.length,
-          sha256,
-          uploadedById: actor.id,
-          anonymizationStatus: AnonymizationStatus.PENDING,
-        },
+      await storeManuscriptPair(tx, {
+        paperId: created.id,
+        versionId: version.id,
+        version: 1,
+        conferenceId: input.conferenceId,
+        conferenceName: conference.name,
+        paperReference: created.reference,
+        chairId: conference.chairId ?? conference.requesterId,
+        actorId: actor.id,
+        originalFile: input.manuscript,
+        originalBytes: bytes,
+        originalSha256: sha256,
+        originalKind: 'ORIGINAL_MANUSCRIPT',
+        maxFileSizeBytes: conference.cfp!.maxFileSizeBytes,
+        anonymizedManuscript: input.anonymizedManuscript,
+        anonymization: input.anonymization,
       });
 
       await tx.conferenceMembership.upsert({
@@ -307,12 +674,16 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
         },
       });
 
-      return tx.paper.findUniqueOrThrow({
-        where: { id: created.id },
-        include: { authors: true, track: true, conference: { include: { cfp: true } }, versions: { include: { files: true }, orderBy: { version: 'asc' } }, files: { orderBy: { createdAt: 'asc' } } },
-      });
+      return {
+        paper: await tx.paper.findUniqueOrThrow({
+          where: { id: created.id },
+          include: { authors: true, track: true, conference: { include: { cfp: true } }, versions: { include: { files: true }, orderBy: { version: 'asc' } }, files: { orderBy: { createdAt: 'asc' } } },
+        }),
+        invitations,
+      };
     });
 
+    await sendCoAuthorInvitations(paper, invitations);
     logger.info({ paperId: paper.id, conferenceId: input.conferenceId }, 'paper submitted');
     return paper;
   };
@@ -364,6 +735,18 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       throw new AppError(409, 'SUBMISSION_DEADLINE_PASSED', 'The paper submission update deadline has passed.');
     }
 
+    const submittedAuthors = input.authors ?? paper.authors.map((author) => ({
+      name: author.name,
+      email: author.email,
+      affiliation: author.affiliation,
+      country: author.country,
+      isCorresponding: author.isCorresponding,
+    }));
+    if (submittedAuthors.length < 1 || submittedAuthors.length > conference.cfp.maxAuthors) {
+      throw new AppError(400, 'INVALID_AUTHOR_COUNT', `The author count must be between 1 and ${conference.cfp.maxAuthors}.`);
+    }
+    const authors = await resolveAuthors(actor, submittedAuthors);
+
     let nextVersion = paper.currentVersion;
     let manuscriptFile: any = null;
     if (input.manuscript) {
@@ -372,7 +755,7 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       nextVersion += 1;
     }
 
-    return prisma.$transaction(async (tx) => {
+    const { paper: updatedPaper, invitations } = await prisma.$transaction(async (tx) => {
       const updated = await tx.paper.update({
         where: { id: paper.id },
         data: {
@@ -384,6 +767,13 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
           currentVersion: nextVersion,
         },
       });
+      const invitations = await syncPaperAuthors(
+        tx,
+        paper.id,
+        paper.conferenceId,
+        actor,
+        authors
+      );
 
       if (manuscriptFile) {
         const version = await tx.paperVersion.create({
@@ -396,32 +786,49 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
             createdById: actor.id,
           },
         });
-        const storageKey = await writePrivateFile(paper.id, nextVersion, 'original', input.manuscript!.originalFileName, manuscriptFile.bytes);
-        await tx.paperFile.create({
-          data: {
-            paperId: paper.id,
-            versionId: version.id,
-            kind: PaperFileKind.ORIGINAL_MANUSCRIPT,
-            accessClass: FileAccessClass.AUTHOR_CHAIR_PRIVATE,
-            storageKey,
-            originalFileName: input.manuscript!.originalFileName,
-            mimeType: 'application/pdf',
-            sizeBytes: manuscriptFile.bytes.length,
-            sha256: manuscriptFile.sha256,
-            uploadedById: actor.id,
-            anonymizationStatus: AnonymizationStatus.PENDING,
-          },
+        await storeManuscriptPair(tx, {
+          paperId: paper.id,
+          versionId: version.id,
+          version: nextVersion,
+          conferenceId: paper.conferenceId,
+          conferenceName: conference.name,
+          paperReference: paper.reference,
+          chairId: conference.chairId ?? conference.requesterId,
+          actorId: actor.id,
+          originalFile: input.manuscript!,
+          originalBytes: manuscriptFile.bytes,
+          originalSha256: manuscriptFile.sha256,
+          originalKind: 'ORIGINAL_MANUSCRIPT',
+          maxFileSizeBytes: conference.cfp!.maxFileSizeBytes,
+          anonymizedManuscript: input.anonymizedManuscript,
+          anonymization: input.anonymization,
         });
       }
 
-      return tx.paper.findUniqueOrThrow({
-        where: { id: paper.id },
-        include: { authors: true, track: true, conference: { include: { cfp: true } }, versions: { include: { files: true }, orderBy: { version: 'asc' } }, files: { orderBy: { createdAt: 'asc' } } },
-      });
+      return {
+        paper: await tx.paper.findUniqueOrThrow({
+          where: { id: paper.id },
+          include: { authors: true, track: true, conference: { include: { cfp: true } }, versions: { include: { files: true }, orderBy: { version: 'asc' } }, files: { orderBy: { createdAt: 'asc' } } },
+        }),
+        invitations,
+      };
     });
+
+    await sendCoAuthorInvitations(updatedPaper, invitations);
+    return updatedPaper;
   };
 
-  const revisePaper = async (actor: UserWithRoles, paperId: string, manuscript: PaperInput['manuscript'], note?: string) => {
+  const revisePaper = async (
+    actor: UserWithRoles,
+    paperId: string,
+    input: {
+      manuscript: PaperManuscriptInput;
+      anonymizedManuscript?: PaperManuscriptInput;
+      anonymization?: AnonymizationInput;
+      note?: string;
+    }
+  ) => {
+    const { manuscript, anonymizedManuscript, anonymization, note } = input;
     const paper = await getPaper(actor, paperId);
     if (paper.status !== PaperStatus.REVISION_REQUIRED) {
       throw new AppError(409, 'REVISION_NOT_ALLOWED', 'A revision may only be uploaded for a paper requiring revision.');
@@ -439,9 +846,22 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       const version = await tx.paperVersion.create({
         data: { paperId: paper.id, version: nextVersion, kind: PaperVersionKind.REVISION, status: PaperStatus.UNDER_REVIEW, note: note?.trim() || null, createdById: actor.id },
       });
-      const storageKey = await writePrivateFile(paper.id, nextVersion, 'revision', manuscript.originalFileName, bytes);
-      await tx.paperFile.create({
-        data: { paperId: paper.id, versionId: version.id, kind: PaperFileKind.REVISION, accessClass: FileAccessClass.AUTHOR_CHAIR_PRIVATE, storageKey, originalFileName: manuscript.originalFileName, mimeType: 'application/pdf', sizeBytes: bytes.length, sha256, uploadedById: actor.id, anonymizationStatus: AnonymizationStatus.PENDING },
+      await storeManuscriptPair(tx, {
+        paperId: paper.id,
+        versionId: version.id,
+        version: nextVersion,
+        conferenceId: paper.conferenceId,
+        conferenceName: conference.name,
+        paperReference: paper.reference,
+        chairId: conference.chairId ?? conference.requesterId,
+        actorId: actor.id,
+        originalFile: manuscript,
+        originalBytes: bytes,
+        originalSha256: sha256,
+        originalKind: 'REVISION',
+        maxFileSizeBytes: conference.cfp!.maxFileSizeBytes,
+        anonymizedManuscript,
+        anonymization,
       });
       return tx.paper.findUniqueOrThrow({ where: { id: updated.id }, include: { authors: true, track: true, conference: { include: { cfp: true } }, versions: { include: { files: true }, orderBy: { version: 'asc' } }, files: { orderBy: { createdAt: 'asc' } } } });
     });
@@ -488,36 +908,81 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
     if (invitations.length > 20) {
       throw new AppError(400, 'VALIDATION_ERROR', 'At most 20 co-author invitations may be created at once.');
     }
-
-    const created = [];
-    for (const invitation of invitations) {
-      const email = invitation.email.trim().toLowerCase();
-      const existing = await prisma.coAuthorInvitation.findFirst({
-        where: { paperId, email, status: CoAuthorInvitationStatus.PENDING },
-      });
-      if (existing) continue;
-
-      const rawToken = randomBytes(32).toString('base64url');
-      const tokenHash = sha256Hex(rawToken);
-      const row = await prisma.coAuthorInvitation.create({
-        data: {
-          paperId,
-          email,
-          name: invitation.name?.trim() || null,
-          tokenHash,
-          invitedById: actor.id,
-          status: CoAuthorInvitationStatus.PENDING,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        },
-      });
-      await mailer.send({
-        to: email,
-        subject: `Co-author invitation — ${paper.reference}`,
-        text: `You have been invited to co-author ${paper.reference}: ${paper.title}.\n\nInvitation: ${config.appUrl}/invite/co-author/${rawToken}\n\nThe link expires in 7 days.`,
-      });
-      created.push(row);
+    const authors = [
+      ...paper.authors.map((author) => ({
+        name: author.name,
+        email: author.email,
+        affiliation: author.affiliation,
+        country: author.country,
+        isCorresponding: author.isCorresponding,
+      })),
+      ...invitations.map((invitation) => ({
+        name: invitation.name?.trim() || invitation.email.trim(),
+        email: invitation.email.trim().toLowerCase(),
+      })),
+    ];
+    const resolvedAuthors = await resolveAuthors(actor, authors);
+    if (paper.conference.cfp && resolvedAuthors.length > paper.conference.cfp.maxAuthors) {
+      throw new AppError(
+        400,
+        'INVALID_AUTHOR_COUNT',
+        `The author count must be between 1 and ${paper.conference.cfp.maxAuthors}.`
+      );
     }
-    return created;
+
+    const invitationEmails = invitations.map((invitation) => invitation.email.trim().toLowerCase());
+    const invitationsToSend = await prisma.$transaction((tx) =>
+      syncPaperAuthors(tx, paper.id, paper.conferenceId, actor, resolvedAuthors)
+    );
+    await sendCoAuthorInvitations(paper, invitationsToSend);
+    return prisma.coAuthorInvitation.findMany({
+      where: { paperId, email: { in: invitationEmails } },
+      orderBy: { createdAt: 'asc' },
+    });
+  };
+
+  const getCoAuthorInvitation = async (rawToken: string) => {
+    const invitation = await prisma.coAuthorInvitation.findUnique({
+      where: { tokenHash: sha256Hex(rawToken) },
+      include: {
+        paper: {
+          include: { conference: { select: { name: true, acronym: true } } },
+        },
+      },
+    });
+    if (!invitation) throw new AppError(404, 'COAUTHOR_INVITATION_NOT_FOUND', 'Co-author invitation not found.');
+
+    if (
+      invitation.status === CoAuthorInvitationStatus.PENDING &&
+      invitation.expiresAt <= new Date()
+    ) {
+      await prisma.coAuthorInvitation.update({
+        where: { id: invitation.id },
+        data: { status: CoAuthorInvitationStatus.EXPIRED, respondedAt: new Date() },
+      });
+      throw new AppError(410, 'COAUTHOR_INVITATION_EXPIRED', 'This co-author invitation has expired.');
+    }
+    if (
+      invitation.status !== CoAuthorInvitationStatus.PENDING &&
+      invitation.status !== CoAuthorInvitationStatus.ACCEPTED
+    ) {
+      throw new AppError(410, 'COAUTHOR_INVITATION_UNAVAILABLE', 'This co-author invitation is no longer available.');
+    }
+
+    return {
+      id: invitation.id,
+      email: invitation.email,
+      name: invitation.name,
+      paperId: invitation.paperId,
+      status: invitation.status,
+      acceptedById: invitation.acceptedById,
+      expiresAt: invitation.expiresAt.toISOString(),
+      paperReference: invitation.paper.reference,
+      paperTitle: invitation.paper.title,
+      conferenceId: invitation.paper.conferenceId,
+      conferenceName: invitation.paper.conference.name,
+      conferenceAcronym: invitation.paper.conference.acronym,
+    };
   };
 
   const respondToCoAuthorInvitation = async (
@@ -537,10 +1002,11 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
     if (invitation.status !== CoAuthorInvitationStatus.PENDING) {
       throw new AppError(409, 'COAUTHOR_INVITATION_ALREADY_RESPONDED', 'This invitation has already been resolved.');
     }
-    if (invitation.expiresAt.getTime() < Date.now()) {
+    const now = new Date();
+    if (invitation.expiresAt <= now) {
       await prisma.coAuthorInvitation.update({
         where: { id: invitation.id },
-        data: { status: CoAuthorInvitationStatus.EXPIRED },
+        data: { status: CoAuthorInvitationStatus.EXPIRED, respondedAt: now },
       });
       throw new AppError(410, 'COAUTHOR_INVITATION_EXPIRED', 'This co-author invitation has expired.');
     }
@@ -549,18 +1015,33 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
       ? CoAuthorInvitationStatus.ACCEPTED
       : CoAuthorInvitationStatus.DECLINED;
     return prisma.$transaction(async (tx) => {
-      const updated = await tx.coAuthorInvitation.update({
-        where: { id: invitation.id },
+      const consumed = await tx.coAuthorInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          status: CoAuthorInvitationStatus.PENDING,
+          expiresAt: { gt: now },
+        },
         data: {
           status,
-          respondedAt: new Date(),
+          respondedAt: now,
           acceptedById: decision === 'ACCEPTED' ? actor.id : null,
         },
       });
+      if (consumed.count === 0) {
+        throw new AppError(409, 'COAUTHOR_INVITATION_ALREADY_RESPONDED', 'This invitation has already been resolved.');
+      }
+
       if (decision === 'ACCEPTED') {
         await tx.paperAuthor.upsert({
           where: { paperId_email: { paperId: invitation.paperId, email: actor.email.toLowerCase() } },
-          update: { userId: actor.id, linkedAt: new Date() },
+          update: {
+            userId: actor.id,
+            name: actor.name,
+            email: actor.email.toLowerCase(),
+            affiliation: actor.affiliation,
+            country: actor.country,
+            linkedAt: now,
+          },
           create: {
             paperId: invitation.paperId,
             userId: actor.id,
@@ -570,6 +1051,7 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
             country: actor.country,
             isCorresponding: false,
             authorOrder: 100,
+            linkedAt: now,
           },
         });
         await tx.conferenceMembership.upsert({
@@ -585,9 +1067,141 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
             roles: { create: { role: ConferenceRole.AUTHOR } },
           },
         });
+        await tx.notification.create({
+          data: {
+            userId: actor.id,
+            conferenceId: invitation.paper.conferenceId,
+            type: NotificationType.SUBMISSION,
+            title: `Co-author invitation accepted: ${invitation.paper.reference}`,
+            message: `You are now linked to ${invitation.paper.reference}: ${invitation.paper.title}.`,
+            link: `/author/papers/${invitation.paperId}`,
+          },
+        });
       }
-      return updated;
+
+      return tx.coAuthorInvitation.findUniqueOrThrow({ where: { id: invitation.id } });
     });
+  };
+
+  const getReviewerPaperList = async (actor: UserWithRoles, conferenceId?: string) => {
+    requireVerifiedEmail(actor);
+    const memberships = await prisma.conferenceMembership.findMany({
+      where: {
+        userId: actor.id,
+        status: MembershipStatus.ACTIVE,
+        roles: { some: { role: ConferenceRole.REVIEWER } },
+        ...(conferenceId ? { conferenceId } : {}),
+      },
+      select: { conferenceId: true },
+    });
+    const conferenceIds = memberships.map((membership) => membership.conferenceId);
+    if (conferenceIds.length === 0) return [];
+
+    const assignments = await prisma.assignment.findMany({
+      where: {
+        reviewerId: actor.id,
+        status: { in: [AssignmentStatus.ASSIGNED, AssignmentStatus.COMPLETED, AssignmentStatus.OVERDUE] },
+        paper: { conferenceId: { in: conferenceIds } },
+      },
+      include: {
+        paper: {
+          include: {
+            authors: true,
+            track: { select: { name: true } },
+            files: { include: { version: { select: { version: true } } } },
+          },
+        },
+      },
+      orderBy: { assignedAt: 'desc' },
+    });
+
+    return assignments.map((assignment) => {
+      const paper = assignment.paper;
+      const currentFiles = paper.files.filter((file) => file.version.version === paper.currentVersion);
+      const reviewerFile = currentFiles.find(
+        (file) =>
+          file.kind === PaperFileKind.ANONYMIZED_MANUSCRIPT &&
+          file.accessClass === FileAccessClass.REVIEWER_SAFE &&
+          file.anonymizationStatus === AnonymizationStatus.COMPLETED &&
+          !file.deletedAt
+      );
+      const anonymizationStatus = currentFiles.find(
+        (file) => file.kind === PaperFileKind.ANONYMIZED_MANUSCRIPT || file.kind === PaperFileKind.ORIGINAL_MANUSCRIPT || file.kind === PaperFileKind.REVISION
+      )?.anonymizationStatus ?? AnonymizationStatus.FAILED;
+
+      return {
+        id: paper.id,
+        assignmentId: assignment.id,
+        reference: paper.reference,
+        conferenceId: paper.conferenceId,
+        title: redactAuthorInfo(paper.title, paper.authors),
+        abstract: redactAuthorInfo(paper.abstract, paper.authors),
+        keywords: paper.keywords.map((keyword) => redactAuthorInfo(keyword, paper.authors)),
+        paperType: paper.paperType,
+        status: paper.status,
+        currentVersion: paper.currentVersion,
+        track: paper.track?.name ?? null,
+        assignmentStatus: assignment.status,
+        assignedAt: assignment.assignedAt.toISOString(),
+        anonymizationStatus,
+        fileAvailable: Boolean(reviewerFile),
+        fileSize: reviewerFile?.sizeBytes ?? null,
+      };
+    });
+  };
+
+  const downloadReviewerPaperFile = async (actor: UserWithRoles, paperId: string) => {
+    requireVerifiedEmail(actor);
+    const assignment = await prisma.assignment.findFirst({
+      where: {
+        paperId,
+        reviewerId: actor.id,
+        status: { in: [AssignmentStatus.ASSIGNED, AssignmentStatus.COMPLETED, AssignmentStatus.OVERDUE] },
+      },
+      include: {
+        paper: {
+          include: {
+            authors: true,
+            files: { include: { version: { select: { version: true } } } },
+          },
+        },
+      },
+    });
+    if (!assignment) {
+      throw new AppError(404, 'REVIEWER_PAPER_NOT_FOUND', 'Assigned paper not found.');
+    }
+
+    const membership = await getActiveMembership(prisma, actor.id, assignment.paper.conferenceId);
+    if (
+      !membership ||
+      membership.status !== MembershipStatus.ACTIVE ||
+      !hasConferenceRole(membership.roles, ConferenceRole.REVIEWER)
+    ) {
+      throw new AppError(404, 'REVIEWER_PAPER_NOT_FOUND', 'Assigned paper not found.');
+    }
+
+    const reviewerFile = assignment.paper.files.find(
+      (file) =>
+        file.version.version === assignment.paper.currentVersion &&
+        file.kind === PaperFileKind.ANONYMIZED_MANUSCRIPT &&
+        file.accessClass === FileAccessClass.REVIEWER_SAFE &&
+        file.anonymizationStatus === AnonymizationStatus.COMPLETED &&
+        !file.deletedAt
+    );
+    if (!reviewerFile) {
+      throw new AppError(
+        409,
+        'REVIEWER_FILE_NOT_READY',
+        'The anonymized manuscript is not available pending Chair review.'
+      );
+    }
+
+    return {
+      bytes: await readPrivateFile(reviewerFile.storageKey),
+      reference: assignment.paper.reference,
+      mimeType: reviewerFile.mimeType,
+      sizeBytes: reviewerFile.sizeBytes,
+    };
   };
 
   const downloadPaperFile = async (actor: UserWithRoles, fileId: string) => {
@@ -611,7 +1225,10 @@ export const createPaperService = ({ config, prisma, logger, mailer }: {
     uploadCameraReady,
     withdrawPaper,
     createCoAuthorInvitations,
+    getCoAuthorInvitation,
     respondToCoAuthorInvitation,
+    getReviewerPaperList,
+    downloadReviewerPaperFile,
     downloadPaperFile,
   };
 };

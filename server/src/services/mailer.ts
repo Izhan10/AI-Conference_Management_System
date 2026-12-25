@@ -28,7 +28,7 @@ export class MailDeliveryError extends Error {
   }
 }
 
-const createFileMailer = (outboxDir: string): Mailer => ({
+const createFileMailer = (outboxDir: string, logInvitationLinks: boolean): Mailer => ({
   async send(message) {
     await mkdir(outboxDir, { recursive: true });
     const fileName = `${Date.now()}-${randomUUID()}.json`;
@@ -48,6 +48,12 @@ const createFileMailer = (outboxDir: string): Mailer => ({
       ),
       { encoding: 'utf8', mode: 0o600 }
     );
+    if (logInvitationLinks && /invitation/i.test(message.subject)) {
+      const links = message.text.match(/https?:\/\/[^\s<>"']+/g) ?? [];
+      for (const link of links) {
+        console.info(`[MAIL] Invitation link: ${link.replace(/[),.;]+$/, '')}`);
+      }
+    }
     return { providerMessageId: `file:${fileName}` };
   },
 });
@@ -68,7 +74,7 @@ const createSmtpMailer = (smtpUrl: string, from: string): Mailer => {
 };
 
 export const createMailer = (
-  config: Pick<AppConfig, 'mailTransport' | 'mailOutboxDir' | 'smtpUrl' | 'mailFrom'>
+  config: Pick<AppConfig, 'nodeEnv' | 'mailTransport' | 'mailOutboxDir' | 'smtpUrl' | 'mailFrom'>
 ): Mailer => {
   if (config.mailTransport === 'smtp') {
     if (!config.smtpUrl) {
@@ -77,7 +83,7 @@ export const createMailer = (
     return createSmtpMailer(config.smtpUrl, config.mailFrom);
   }
   if (config.mailTransport === 'file') {
-    return createFileMailer(config.mailOutboxDir);
+    return createFileMailer(config.mailOutboxDir, config.nodeEnv === 'development');
   }
   return {
     async send() {

@@ -28,6 +28,9 @@ const rawEnvSchema = z.object({
     .regex(/^(false|[1-9]\d?)$/, 'TRUST_PROXY must be false or a proxy hop count (1-99).')
     .default('false'),
   STORAGE_ROOT: z.string().min(1).default('./storage'),
+  // Optional S3-compatible bucket (Neon Object Storage) for paper files in
+  // serverless deployments without a durable local filesystem.
+  STORAGE_BUCKET: optionalString,
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(300),
   JSON_BODY_LIMIT: z
@@ -36,6 +39,12 @@ const rawEnvSchema = z.object({
     .default('1mb'),
 
   // Authentication
+  REQUIRE_EMAIL_VERIFICATION: z.enum(['true', 'false']).default('true'),
+  // Development-only user switcher (never available in production).
+  ENABLE_DEV_SWITCHER: z.enum(['true', 'false']).default('false'),
+  // Allow the switcher behind a hosted demo origin, limited to the seeded
+  // @aicms.local test accounts. Requires ENABLE_DEV_SWITCHER=true.
+  DEV_SWITCHER_ALLOW_REMOTE: z.enum(['true', 'false']).default('false'),
   AUTH_SECRET: optionalString,
   TWO_FACTOR_ENCRYPTION_KEY: optionalString,
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(8_760).default(336),
@@ -93,10 +102,14 @@ export interface AppConfig {
   logLevel: LogLevel;
   trustProxy: false | number;
   storageRoot: string;
+  storageBucket?: string;
   rateLimitWindowMs: number;
   rateLimitMax: number;
   jsonBodyLimit: string;
   authSecret: string;
+  requireEmailVerification: boolean;
+  enableDevSwitcher: boolean;
+  devSwitcherAllowRemote: boolean;
   twoFactorEncryptionKey: Buffer;
   sessionTtlHours: number;
   sessionCookieName: string;
@@ -293,6 +306,9 @@ export const loadConfig = (source: NodeJS.ProcessEnv = process.env): AppConfig =
 
   const env = parsed.data;
   const production = env.NODE_ENV === 'production';
+  if (production && env.REQUIRE_EMAIL_VERIFICATION === 'false') {
+    throw new ConfigurationError('REQUIRE_EMAIL_VERIFICATION cannot be false in production.');
+  }
   const databaseUrl = parseDatabaseUrl(env.DATABASE_URL);
 
   const originValues =
@@ -417,10 +433,14 @@ export const loadConfig = (source: NodeJS.ProcessEnv = process.env): AppConfig =
     logLevel: env.LOG_LEVEL,
     trustProxy,
     storageRoot: path.resolve(env.STORAGE_ROOT),
+    storageBucket: env.STORAGE_BUCKET,
     rateLimitWindowMs: env.RATE_LIMIT_WINDOW_MS,
     rateLimitMax: env.RATE_LIMIT_MAX,
     jsonBodyLimit: env.JSON_BODY_LIMIT,
     authSecret,
+    requireEmailVerification: env.REQUIRE_EMAIL_VERIFICATION === 'true',
+    enableDevSwitcher: env.ENABLE_DEV_SWITCHER === 'true',
+    devSwitcherAllowRemote: env.DEV_SWITCHER_ALLOW_REMOTE === 'true',
     twoFactorEncryptionKey,
     sessionTtlHours: env.SESSION_TTL_HOURS,
     sessionCookieName: env.SESSION_COOKIE_NAME,

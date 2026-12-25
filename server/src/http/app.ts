@@ -19,7 +19,9 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createConferenceRouter } from './routes/conferences.js';
 import { createPaperService } from '../papers/paperService.js';
-import { createPaperRouter } from './routes/papers.js';
+import { createPaperRouter, createPublicCoAuthorInvitationRouter } from './routes/papers.js';
+import { createMailOutboxRouter } from './routes/mailOutbox.js';
+import { createDevSwitcherRouter } from './routes/devSwitcher.js';
 import {
   createApiInfoRouter,
   createHealthRouter,
@@ -138,15 +140,28 @@ export const createApp = ({
   );
   app.use('/api/v1', createHealthRouter({ checkDatabase }));
 
+  // Development-only: expose the file-mail outbox to this machine so the Mock
+  // Email Outbox can show real verification/invitation e-mails before login.
+  if (config.mailTransport === 'file' && !config.isProduction) {
+    app.use('/api/v1', createMailOutboxRouter({ config }));
+  }
+
   if (prisma) {
     const mailer = providedMailer ?? createMailer(config);
     const authService = createAuthService({ config, prisma, logger, mailer });
     const oauthService = createOAuthService({ config, prisma, logger, oauthFetch });
     app.use('/api/v1/auth', createAuthRouter({ config, authService, oauthService }));
     app.use('/api/v1', attachAuth(authService, config));
+
+    // Development-only user switcher (flag + non-production + loopback). It is
+    // mounted before the authenticated routers so it also works signed out.
+    if (config.enableDevSwitcher && !config.isProduction) {
+      app.use('/api/v1', createDevSwitcherRouter({ config, authService }));
+    }
+    const paperService = createPaperService({ config, prisma, logger, mailer });
+    app.use('/api/v1', createPublicCoAuthorInvitationRouter(paperService));
     const conferenceService = createConferenceService({ config, prisma, logger, mailer });
     app.use('/api/v1', createConferenceRouter({ config, conferenceService }));
-    const paperService = createPaperService({ config, prisma, logger, mailer });
     app.use('/api/v1', createPaperRouter({ config, paperService }));
   }
 

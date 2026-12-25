@@ -25,6 +25,7 @@ import { TwoFactorPage } from './pages/public/TwoFactorPage';
 import { SessionEndedPage } from './pages/public/SessionEndedPage';
 import { InviteReviewerPage } from './pages/public/InviteReviewerPage';
 import { InviteAcceptedPage } from './pages/public/InviteAcceptedPage';
+import { CoAuthorInvitePage } from './pages/public/CoAuthorInvitePage';
 
 // Author Pages
 import { AuthorDashboardPage } from './pages/author/AuthorDashboardPage';
@@ -124,6 +125,7 @@ export default function App() {
             <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/two-factor" element={<TwoFactorPage />} />
             <Route path="/session-ended" element={<SessionEndedPage />} />
+            <Route path="/invite/co-author/:token" element={<CoAuthorInvitePage />} />
             <Route path="/invite/:token" element={<InviteReviewerPage />} />
             <Route path="/invite/:token/accepted" element={<InviteAcceptedPage />} />
           </Route>

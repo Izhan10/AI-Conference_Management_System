@@ -1,4 +1,4 @@
-import type { CookieOptions } from 'express';
+import type { CookieOptions, Response } from 'express';
 import type { AppConfig } from '../config/env.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { hashIpAddress, sanitizeUserAgent } from './audit.js';
@@ -91,3 +91,20 @@ export const clearAuthCookieOptions = (
   ...baseCookieOptions(config),
   httpOnly,
 });
+
+/** Writes the session + CSRF cookies exactly as a successful login does. */
+export const setSessionCookies = (
+  res: Response,
+  config: AppConfig,
+  session: IssuedSession
+): void => {
+  const maxAge = Math.max(0, session.expiresAt.getTime() - Date.now());
+  res.cookie(config.cookieNames.session, session.rawToken, authCookieOptions(config, maxAge, true));
+  res.cookie(config.cookieNames.csrf, session.csrfToken, authCookieOptions(config, maxAge, false));
+  res.clearCookie(config.cookieNames.twoFactor, clearAuthCookieOptions(config, true));
+};
+
+export const clearSessionCookies = (res: Response, config: AppConfig): void => {
+  res.clearCookie(config.cookieNames.session, clearAuthCookieOptions(config, true));
+  res.clearCookie(config.cookieNames.csrf, clearAuthCookieOptions(config, false));
+};

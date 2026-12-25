@@ -5,6 +5,8 @@ import { mockAI, AIPaperSummary, AI_DISCLAIMER } from '../../services/mockAI';
 import { downloadPdfReport } from '../../services/mockFiles';
 import { getReviewVersion, redactAuthorInfo } from '../../services/anonymizer';
 import { getReviewPdf } from '../../services/reviewPdfStore';
+import { isServerRecordId } from '../../services/conferenceApi';
+import { reviewerPaperFileUrl } from '../../services/paperApi';
 
 const formatFileSize = (bytes: number): string => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';
@@ -59,6 +61,13 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
   const isDoubleBlind = reviewFormConfig.model === 'double-blind';
   const reviewCopy = getReviewVersion(paper);
   const reviewPdf = isDoubleBlind ? getReviewPdf(reviewCopy.fileName) : undefined;
+  // Server-backed reviewer copies are streamed only through the authorized
+  // reviewer file endpoint; the original manuscript is never exposed here.
+  const serverReviewFileUrl =
+    isDoubleBlind && isServerRecordId(paper.id) && paper.files.length > 0
+      ? reviewerPaperFileUrl(paper.id)
+      : undefined;
+  const hasReviewFile = Boolean(reviewPdf || serverReviewFileUrl);
   const displayFileName = isDoubleBlind ? reviewCopy.fileName : mainFile.name;
   const displayAbstract = isDoubleBlind ? redactAuthorInfo(paper.abstract, paper.authors) : paper.abstract;
   const displayVersion = isDoubleBlind ? reviewCopy.sourceVersion : mainFile.version;
@@ -78,22 +87,22 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
 
   const handleDownloadPdf = () => {
     if (isDoubleBlind) {
-      if (!reviewPdf) {
-        addToast(
-          'Anonymized PDF Unavailable',
-          `${reviewCopy.fileName} is not available in this session. The original manuscript is never shown to reviewers.`,
-          'warning'
-        );
+      if (reviewPdf || serverReviewFileUrl) {
+        const link = document.createElement('a');
+        link.href = reviewPdf ? reviewPdf.objectUrl : serverReviewFileUrl!;
+        link.download = reviewCopy.fileName;
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        addToast('Manuscript PDF Downloaded', `${reviewCopy.fileName} downloaded.`, 'info');
         return;
       }
-      const link = document.createElement('a');
-      link.href = reviewPdf.objectUrl;
-      link.download = reviewCopy.fileName;
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      addToast('Manuscript PDF Downloaded', `${reviewCopy.fileName} downloaded.`, 'info');
+      addToast(
+        'Anonymized PDF Unavailable',
+        `${reviewCopy.fileName} is not available pending Chair review. The original manuscript is never shown to reviewers.`,
+        'warning'
+      );
       return;
     }
 
@@ -250,11 +259,11 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
               </div>
             </div>
 
-            {isDoubleBlind && !reviewPdf && (
+            {isDoubleBlind && !hasReviewFile && (
               <div className="flex items-start gap-2 bg-[#FEF3C7]/70 border border-[#f59e0b]/40 p-3 rounded-lg text-[12px] text-[#92400e]">
                 <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">info</span>
                 <span>
-                  The anonymized review PDF ({reviewCopy.fileName}) is not available in this session. The original
+                  The anonymized review PDF ({reviewCopy.fileName}) is not available pending Chair review. The original
                   manuscript is never shown to reviewers.
                 </span>
               </div>
@@ -264,7 +273,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                disabled={isDoubleBlind && !reviewPdf}
+                disabled={isDoubleBlind && !hasReviewFile}
                 className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#e6e8ea] text-[#191c1e] hover:bg-[#d1dcff]/60 transition-all text-[13px] font-medium shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="material-symbols-outlined text-[18px] text-[#737685]">
@@ -272,7 +281,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
                 </span>
                 <span>Download PDF</span>
               </button>
-              {isDoubleBlind && reviewPdf && (
+              {isDoubleBlind && hasReviewFile && (
                 <button
                   type="button"
                   onClick={() => setPreviewOpen(true)}
@@ -394,7 +403,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
         </div>
       </div>
 
-      {previewOpen && reviewPdf && (
+      {previewOpen && hasReviewFile && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
           role="dialog"
@@ -424,7 +433,7 @@ export const ReviewerPaperSummaryPage: React.FC = () => {
             </div>
             <iframe
               title={`Anonymized review PDF preview: ${reviewCopy.fileName}`}
-              src={reviewPdf.objectUrl}
+              src={reviewPdf?.objectUrl ?? serverReviewFileUrl}
               className="flex-1 w-full bg-[#525659]"
             />
           </div>

@@ -5,6 +5,15 @@
 [build.environment]
   NODE_VERSION = "22"
 
+# Proxy API calls to the AICMS backend running as a Neon Function. Keeping the
+# API on the same origin as the app means session cookies stay first-party and
+# no CORS preflight is needed.
+[[redirects]]
+  from = "/api/*"
+  to = "https://br-summer-flower-blgsy1az-api.compute.c-17.us-east-1.aws.neon.tech/api/:splat"
+  status = 200
+  force = true
+
 # Safety-net SPA fallback (the app uses HashRouter, so this is just extra protection)
 [[redirects]]
   from = "/*"

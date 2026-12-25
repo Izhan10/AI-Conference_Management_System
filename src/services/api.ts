@@ -175,6 +175,63 @@ export interface ApiHealth {
 export const getApiHealth = (): Promise<ApiHealth> =>
   apiRequest<ApiHealth>('/health/ready', { method: 'GET' });
 
+export interface MailOutboxMessage {
+  id: string;
+  to: string;
+  subject: string;
+  body: string;
+  date: string;
+}/**
+ * Development-only server outbox (file mail transport). Returns an empty list
+ * when the endpoint is not available (production, SMTP, or another machine).
+ */
+export const getMailOutbox = async (): Promise<MailOutboxMessage[]> => {
+  try {
+    const data = await apiRequest<{ messages: MailOutboxMessage[] }>('/dev/mail-outbox', {
+      method: 'GET',
+    });
+    return data.messages ?? [];
+  } catch (error) {
+    if (error instanceof ApiClientError && error.status === 404) return [];
+    throw error;
+  }
+};
+
+export interface DevUserConferenceRole {
+  conferenceId: string;
+  conference: string;
+  name: string;
+  status: string;
+  roles: string[];
+}
+
+export interface DevUserSummary {
+  id: string;
+  name: string;
+  email: string;
+  isTestAccount: boolean;
+  systemRoles: string[];
+  conferenceRoles: DevUserConferenceRole[];
+}
+
+/**
+ * Development-only user switcher. Returns null when the feature is not
+ * available (production, flag off, or a non-local caller).
+ */
+export const getDevUsers = async (): Promise<DevUserSummary[] | null> => {
+  try {
+    const data = await apiRequest<{ users: DevUserSummary[] }>('/dev/users', { method: 'GET' });
+    return data.users ?? [];
+  } catch (error) {
+    if (error instanceof ApiClientError && error.status === 404) return null;
+    throw error;
+  }
+};
+
+/** Ends the current session and signs in as another user (development only). */
+export const switchDevUser = (userId: string): Promise<{ user: AuthUser }> =>
+  apiRequest<{ user: AuthUser }>('/dev/switch-user', { method: 'POST', json: { userId } });
+
 // ---------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------

@@ -107,6 +107,13 @@ const inviteReviewerSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
 });
 
+const reviewerAssignmentSchema = z.object({
+  paperId: uuidSchema,
+  reviewerId: uuidSchema,
+  conflictOverridden: z.boolean().optional(),
+  conflictReason: z.string().trim().max(1000).optional(),
+});
+
 const rawTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{40,50}$/, 'Invalid invitation link.');
 
 const respondInvitationSchema = z
@@ -285,6 +292,52 @@ export const createConferenceRouter = ({
         contextOf(req)
       );
       sendData(res, { membership }, 201);
+    }
+  );
+
+  router.get(
+    '/conferences/:id/assignments',
+    limitFor(60),
+    validate({ params: paramsWithId }),
+    async (req, res) => {
+      const assignments = await conferenceService.listConferenceAssignments(
+        actorOf(req),
+        paramsOf<{ id: string }>(req).id
+      );
+      sendData(res, { assignments });
+    }
+  );
+
+  router.post(
+    '/conferences/:id/assignments',
+    requireCsrf(config),
+    limitFor(30),
+    validate({ params: paramsWithId, body: reviewerAssignmentSchema }),
+    async (req, res) => {
+      const assignment = await conferenceService.createReviewerAssignment(
+        actorOf(req),
+        paramsOf<{ id: string }>(req).id,
+        bodyOf(req),
+        contextOf(req)
+      );
+      sendData(res, { assignment }, 201);
+    }
+  );
+
+  router.delete(
+    '/conferences/:id/assignments/:assignmentId',
+    requireCsrf(config),
+    limitFor(30),
+    validate({ params: z.object({ id: uuidSchema, assignmentId: uuidSchema }) }),
+    async (req, res) => {
+      const { id, assignmentId } = paramsOf<{ id: string; assignmentId: string }>(req);
+      const assignment = await conferenceService.cancelReviewerAssignment(
+        actorOf(req),
+        id,
+        assignmentId,
+        contextOf(req)
+      );
+      sendData(res, { assignment });
     }
   );
 

@@ -13,5 +13,16 @@ coverage/
 # Prisma generated client and backend build output
 server/src/generated/
 server/dist/
+# Prebuilt Neon Function deploy directory (npm run build:neon)
+server/deploy/
 storage/
 .neon
+
+# Local archives and credential material
+*.zip
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore

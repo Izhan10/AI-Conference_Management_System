@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
-import { useApp } from '../../store/AppContext';
+import React, { useEffect, useState } from 'react';
+import { useApp, PROTOTYPE_STORAGE_KEY } from '../../store/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { EmailOutboxModal } from './EmailOutboxModal';
+import { getApiErrorMessage, getDevUsers, switchDevUser, type DevUserSummary } from '../../services/api';
+import { getRoleHomeRoute } from '../../utils/routes';
+import type { UserRole } from '../../types';
 import {
   Sparkles,
   ChevronUp,
@@ -12,7 +15,28 @@ import {
   RotateCcw,
   Compass,
   FastForward,
+  Users,
 } from 'lucide-react';
+
+const devUserRoleLabel = (user: DevUserSummary): string => {
+  const parts: string[] = [];
+  if (user.systemRoles.includes('ADMIN')) parts.push('Admin');
+  for (const membership of user.conferenceRoles) {
+    const roles = membership.roles.map((role) => role.charAt(0) + role.slice(1).toLowerCase());
+    parts.push(`${membership.conference}: ${roles.join(', ')} (${membership.status.toLowerCase()})`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'No roles yet';
+};
+
+const devUserRole = (user: DevUserSummary): UserRole => {
+  if (user.systemRoles.includes('ADMIN')) return 'Admin';
+  const active = user.conferenceRoles.filter((membership) => membership.status === 'ACTIVE');
+  if (active.some((membership) => membership.roles.includes('CHAIR'))) return 'Chair';
+  if (active.some((membership) => membership.roles.includes('REVIEWER'))) return 'Reviewer';
+  return 'Author';
+};
+
+const devUserHomeRoute = (user: DevUserSummary): string => getRoleHomeRoute(devUserRole(user));
 
 export const DemoPanel: React.FC = () => {
   const {
@@ -28,6 +52,43 @@ export const DemoPanel: React.FC = () => {
 
   const [isOpen, setIsOpen] = useState(false);
   const [outboxOpen, setOutboxOpen] = useState(false);
+  const [devUsers, setDevUsers] = useState<DevUserSummary[] | null>(null);
+  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
+
+  // The switcher endpoint only exists in local development; a 404 hides it.
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    getDevUsers()
+      .then((users) => {
+        if (!cancelled) setDevUsers(users);
+      })
+      .catch(() => {
+        if (!cancelled) setDevUsers(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  const handleSwitchUser = async (user: DevUserSummary) => {
+    setSwitchingUserId(user.id);
+    try {
+      await switchDevUser(user.id);
+      // Drop cached per-user browser state, then reload as the new user.
+      // A hash-only navigation would not reload the app, so force one.
+      localStorage.removeItem(PROTOTYPE_STORAGE_KEY);
+      sessionStorage.setItem(
+        'aicms_dev_switch_role',
+        JSON.stringify({ userId: user.id, role: devUserRole(user) })
+      );
+      window.location.hash = `#${devUserHomeRoute(user)}`;
+      window.location.reload();
+    } catch (error) {
+      addToast('Switch User Failed', getApiErrorMessage(error, 'Could not switch users.'), 'error');
+      setSwitchingUserId(null);
+    }
+  };
 
   const latestSubmittedPaperId = papers[0]?.id || 'P-1057';
 
@@ -144,7 +205,43 @@ export const DemoPanel: React.FC = () => {
                 </button>
               </div>
 
-              {/* 2. Fast-Forward Timeline & Date Simulator */}
+              {/* 2. Development user switcher (only when the server exposes it) */}
+              {devUsers && devUsers.length > 0 && (
+                <div className="border-t border-slate-100 pt-3">
+                  <span className="font-bold text-slate-700 flex items-center gap-1.5 mb-2">
+                    <Users className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Switch user</span>
+                  </span>
+                  <div className="space-y-1 max-h-[240px] overflow-y-auto pr-1">
+                    {devUsers.map((user) => (
+                      <button
+                        key={user.id}
+                        type="button"
+                        onClick={() => void handleSwitchUser(user)}
+                        disabled={switchingUserId !== null}
+                        className="w-full text-left p-2 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/60 disabled:opacity-60 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-800 truncate">
+                            {user.name}
+                          </span>
+                          {user.isTestAccount && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[9px] font-bold uppercase tracking-wide">
+                              test
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate">{user.email}</div>
+                        <div className="text-[10px] text-indigo-700 truncate">
+                          {devUserRoleLabel(user)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Fast-Forward Timeline & Date Simulator */}
               <div className="border-t border-slate-100 pt-3">
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-bold text-slate-700 flex items-center gap-1.5">

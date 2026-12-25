@@ -53,9 +53,16 @@ import {
   uploadServerCameraReady,
   withdrawServerPaper,
   listServerPapers,
+  listReviewerPapers,
+  listServerAssignments,
+  createServerAssignment,
+  cancelServerAssignment,
   fileToBase64,
   type ServerPaper,
   type PaperManuscriptInput,
+  type AnonymizationMetadata,
+  type ServerReviewerAssignment,
+  type ReviewerPaperSummary,
 } from '../services/paperApi';
 import {
   ApiClientError,
@@ -86,6 +93,7 @@ import {
   isServerInvitationToken,
   isServerRecordId,
   listServerConferences,
+  listServerMemberships,
   mapServerConference,
   mapServerInvitation,
   mapServerNotification,
@@ -166,7 +174,12 @@ interface AppContextType {
     affiliation: string,
     country: string,
     interests: string[]
-  ) => Promise<{ success: boolean; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    verificationRequired?: boolean;
+    role?: UserRole;
+  }>;
   verifyEmailToken: (token: string) => Promise<{ success: boolean; error?: string }>;
   resendVerificationEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
@@ -231,6 +244,7 @@ interface AppContextType {
   ) => void;
   assignReviewer: (paperId: string, reviewerId: string, conflictOverridden?: boolean, reason?: string) => boolean;
   unassignReviewer: (assignmentId: string) => void;
+  refreshServerAssignments: (conferenceId: string) => Promise<void>;
   updateAssignmentConstraints: (constraints: AssignmentConstraints) => void;
   autoAssignReviewers: () => { assignedCount: number; warnings: string[] };
 
@@ -268,6 +282,8 @@ interface AppContextType {
 }
 
 const STORAGE_KEY = 'aicms_prototype_unified_store_v2_memberships';
+/** Cached browser state key; cleared when the signed-in user changes. */
+export { STORAGE_KEY as PROTOTYPE_STORAGE_KEY };
 
 /**
  * Sentinel used when the active role has no held conference. Layouts and the
@@ -460,18 +476,138 @@ const mapServerPaper = (server: ServerPaper): Paper => ({
   })),
 });
 
-const serverFileToApiInput = async (file: File): Promise<PaperManuscriptInput> => {
-  if (file.type !== 'application/pdf') {
+const mapReviewerPaperSummary = (summary: ReviewerPaperSummary): Paper => {
+  const reviewFileName = `review-copy-v${summary.currentVersion}.pdf`;
+  const hasReviewerFile = summary.fileAvailable;
+  return {
+    id: summary.id,
+    conferenceId: summary.conferenceId,
+    title: summary.title,
+    abstract: summary.abstract,
+    keywords: summary.keywords,
+    track: summary.track ?? '',
+    type: summary.paperType,
+    // Reviewers never receive author identities from the server.
+    authors: [],
+    authorId: '',
+    coiList: [],
+    status: mapServerPaperStatus(summary.status),
+    submittedAt: summary.assignedAt,
+    updatedAt: summary.assignedAt,
+    files: hasReviewerFile
+      ? [{
+          name: reviewFileName,
+          size: summary.fileSize ?? 0,
+          uploadedAt: summary.assignedAt,
+          type: 'manuscript',
+          version: summary.currentVersion,
+        }]
+      : [],
+    reviewVersion: {
+      fileName: reviewFileName,
+      sourceVersion: summary.currentVersion,
+      generatedAt: summary.assignedAt,
+      redactedItems: [
+        'Author names',
+        'Email addresses',
+        'Affiliations',
+        'Title-page author block',
+        'PDF document properties (author, creator)',
+      ],
+      ...(summary.fileSize ? { size: summary.fileSize } : {}),
+      authorBlockFound: summary.anonymizationStatus === 'COMPLETED',
+      ...(hasReviewerFile
+        ? {}
+        : { warning: 'The anonymized manuscript is unavailable pending Chair review.' }),
+    },
+    versionHistory: [],
+  };
+};
+
+const mapReviewerSummaryAssignment = (
+  summary: ReviewerPaperSummary,
+  reviewerId: string
+): Assignment => ({
+  id: summary.assignmentId,
+  paperId: summary.id,
+  reviewerId,
+  status:
+    summary.assignmentStatus === 'COMPLETED'
+      ? 'Completed'
+      : summary.assignmentStatus === 'OVERDUE'
+        ? 'Overdue'
+        : 'Assigned',
+  assignedBy: 'server',
+  assignedAt: summary.assignedAt,
+});
+
+const blobToApiInput = async (blob: Blob, originalFileName: string): Promise<PaperManuscriptInput> => {
+  if (blob.type !== 'application/pdf') {
     throw new Error('Only PDF manuscripts are accepted.');
   }
-  const encoded = await fileToBase64(file);
+  const encoded = await fileToBase64(blob);
   return {
-    originalFileName: file.name,
+    originalFileName,
     mimeType: 'application/pdf',
-    sizeBytes: file.size,
+    sizeBytes: blob.size,
     sha256: encoded.sha256,
     contentBase64: encoded.contentBase64,
   };
+};
+
+const mapServerAssignment = (assignment: ServerReviewerAssignment): Assignment => ({
+  id: assignment.id,
+  paperId: assignment.paperId,
+  reviewerId: assignment.reviewerId,
+  status:
+    assignment.status === 'ASSIGNED'
+      ? 'Assigned'
+      : assignment.status === 'COMPLETED'
+        ? 'Completed'
+        : assignment.status === 'OVERDUE'
+          ? 'Overdue'
+          : 'Declined',
+  assignedBy: assignment.assignedBy,
+  assignedAt: assignment.assignedAt,
+  conflictOverridden: assignment.conflictOverridden,
+  conflictReason: assignment.conflictReason ?? undefined,
+});
+
+const serverFileToApiInput = async (file: File): Promise<PaperManuscriptInput> =>
+  blobToApiInput(file, file.name);
+
+const buildServerReviewerCopy = async (
+  file: File,
+  version: number,
+  authors: Paper['authors']
+): Promise<{
+  anonymizedManuscript?: PaperManuscriptInput;
+  anonymization: AnonymizationMetadata;
+}> => {
+  try {
+    const { reviewVersion, blob } = await buildAnonymizedReviewVersion({
+      paperId: `server-upload-${Date.now()}`,
+      version,
+      authors,
+      file,
+    });
+    return {
+      anonymizedManuscript: await blobToApiInput(blob, `review-copy-v${version}.pdf`),
+      anonymization: {
+        authorBlockFound: reviewVersion.authorBlockFound ?? false,
+        redactedItems: reviewVersion.redactedItems,
+        ...(reviewVersion.warning ? { warning: reviewVersion.warning } : {}),
+      },
+    };
+  } catch {
+    return {
+      anonymization: {
+        authorBlockFound: false,
+        redactedItems: [],
+        warning: 'The anonymized reviewer copy could not be generated.',
+      },
+    };
+  }
 };
 
 /** Map the authenticated server identity onto the prototype's User shape. */
@@ -1018,7 +1154,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     conferencesRef.current = mergedConferences;
     setConferences(mergedConferences);
     setMemberships(mergedMemberships);
-    setPapers((prev) => upsertById(prev, serverPapers.map(mapServerPaper)));
+
+    // Reviewer workspaces load only their assigned papers through the
+    // reviewer-safe endpoint, which strips author identities and supplies the
+    // anonymized manuscript rather than the private original.
+    const hasReviewerMembership = workspace.memberships.some(
+      (entry) => entry.status === 'ACTIVE' && entry.roles.includes('REVIEWER')
+    );
+    let reviewerSummaries: ReviewerPaperSummary[] = [];
+    if (hasReviewerMembership) {
+      try {
+        ({ papers: reviewerSummaries } = await listReviewerPapers());
+      } catch (error) {
+        addToast(
+          'Reviewer Papers Sync Failed',
+          getApiErrorMessage(error, 'Could not load reviewer assignments.'),
+          'warning'
+        );
+      }
+    }
+    const mappedServerPapers = serverPapers.map(mapServerPaper);
+    const ownerPaperIds = new Set(mappedServerPapers.map((paper) => paper.id));
+    const mappedReviewerPapers = reviewerSummaries
+      .filter((summary) => !ownerPaperIds.has(summary.id))
+      .map(mapReviewerPaperSummary);
+    setPapers((prev) => upsertById(prev, [...mappedServerPapers, ...mappedReviewerPapers]));
+
+    if (hasReviewerMembership) {
+      const reviewerAssignments = reviewerSummaries.map((summary) =>
+        mapReviewerSummaryAssignment(summary, userId)
+      );
+      const nextAssignments = upsertById(
+        assignmentsRef.current.filter(
+          (assignment) => !(assignment.reviewerId === userId && isServerRecordId(assignment.paperId))
+        ),
+        reviewerAssignments
+      );
+      assignmentsRef.current = nextAssignments;
+      setAssignments(nextAssignments);
+    }
+
+    // Chair workspaces must see reviewers who joined through real server
+    // invitations, not only legacy prototype committee seeds.
+    const chairConferenceIds = workspace.memberships
+      .filter((entry) => entry.status === 'ACTIVE' && entry.roles.includes('CHAIR'))
+      .map((entry) => entry.conferenceId);
+    if (chairConferenceIds.length > 0) {
+      const membershipLists = await Promise.all(
+        chairConferenceIds.map((conferenceId) =>
+          listServerMemberships(conferenceId).catch(() => ({
+            memberships: [] as Array<{
+              id: string;
+              userId: string;
+              conferenceId: string;
+              status: 'INVITED' | 'ACTIVE' | 'DECLINED';
+              roles: Array<'AUTHOR' | 'REVIEWER' | 'CHAIR'>;
+              userName: string;
+              userEmail: string;
+              userAffiliation: string;
+            }>,
+          }))
+        )
+      );
+      const serverCommittee: CommitteeMember[] = [];
+      for (const { memberships: list } of membershipLists) {
+        for (const membership of list) {
+          if (!membership.roles.includes('REVIEWER')) continue;
+          serverCommittee.push({
+            id: membership.id,
+            userId: membership.userId,
+            name: membership.userName,
+            email: membership.userEmail,
+            affiliation: membership.userAffiliation,
+            conferenceId: membership.conferenceId,
+            role: 'Reviewer',
+            status:
+              membership.status === 'ACTIVE'
+                ? 'Active'
+                : membership.status === 'INVITED'
+                  ? 'Invited'
+                  : 'Declined',
+            assignedCount: 0,
+            completedReviews: 0,
+            topics: [],
+            coiInstitutions: [],
+          });
+        }
+      }
+      if (serverCommittee.length > 0) {
+        setCommittee((prev) => {
+          const byId = new Map(
+            prev.filter((member) => !isServerRecordId(member.id)).map((member) => [member.id, member])
+          );
+          for (const member of serverCommittee) {
+            const duplicate = Array.from(byId.values()).find(
+              (candidate) =>
+                candidate.conferenceId === member.conferenceId &&
+                candidate.email.toLowerCase() === member.email.toLowerCase()
+            );
+            if (duplicate) {
+              byId.set(duplicate.id, {
+                ...duplicate,
+                userId: member.userId,
+                name: member.name,
+                affiliation: member.affiliation,
+                status: member.status,
+              });
+            } else {
+              byId.set(member.id, member);
+            }
+          }
+          return Array.from(byId.values());
+        });
+      }
+    }
+
     setInvitations((prev) => upsertById(prev, workspace.invitations.map(mapServerInvitation)));
     setNotifications((prev) => upsertById(prev, workspace.notifications.map(mapServerNotification)));
 
@@ -1055,6 +1305,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addToast(
         'Workspace Sync Failed',
         getApiErrorMessage(error, 'Could not refresh server conference data.'),
+        'warning'
+      );
+    }
+  };
+
+  const refreshServerAssignments = async (conferenceId: string): Promise<void> => {
+    if (!isServerRecordId(conferenceId)) return;
+    try {
+      const { assignments: serverAssignments } = await listServerAssignments(conferenceId);
+      const prototypeAssignments = assignmentsRef.current.filter(
+        (assignment) => !isServerRecordId(assignment.paperId)
+      );
+      const next = [...prototypeAssignments, ...serverAssignments.map(mapServerAssignment)];
+      assignmentsRef.current = next;
+      setAssignments(next);
+    } catch (error) {
+      addToast(
+        'Assignment Sync Failed',
+        getApiErrorMessage(error, 'Could not load persisted reviewer assignments.'),
         'warning'
       );
     }
@@ -1109,6 +1378,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // After a development user switch, land in the requested workspace once the
+  // reloaded user's server memberships have been synchronized. Keep the hint
+  // across refreshes until the user switches workspace or logs out.
+  useEffect(() => {
+    if (!currentUser) return;
+    const rawHint = sessionStorage.getItem('aicms_dev_switch_role');
+    if (!rawHint) return;
+    let hint: { userId?: string; role?: UserRole } | null = null;
+    try {
+      hint = JSON.parse(rawHint);
+    } catch {
+      sessionStorage.removeItem('aicms_dev_switch_role');
+      return;
+    }
+    if (!hint || hint.userId !== currentUser.id || !hint.role) return;
+    if (!availableRoles.includes(hint.role)) return;
+    if (currentUser.activeRole !== hint.role) selectWorkspace(currentUser, hint.role);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser, availableRoles]);
+
   // Authentication & Session
   const login = async (email: string, pass: string) => {
     try {
@@ -1119,6 +1408,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!result.user) {
         return { success: false, error: 'Authentication failed.' };
       }
+      sessionStorage.removeItem('aicms_dev_switch_role');
       const role = applyAuthUser(result.user);
       try {
         await syncServerWorkspace(result.user.id);
@@ -1175,6 +1465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (actor) {
       recordEvent('LOGOUT', `User ${actor.email} logged out of session`, 'login');
     }
+    sessionStorage.removeItem('aicms_dev_switch_role');
     setCurrentUser(null);
     addToast('Logged Out', 'Your session has ended successfully.', 'info');
   };
@@ -1185,6 +1476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addToast('Role Unavailable', `You do not hold the ${newRole} role.`, 'error');
       return;
     }
+    sessionStorage.removeItem('aicms_dev_switch_role');
     selectWorkspace(currentUser, newRole);
     recordEvent('SWITCH_ROLE', `User ${currentUser.email} switched active role to ${newRole}`, 'login');
     addToast('Role Switched', `Active workspace changed to ${newRole}.`, 'info');
@@ -1197,7 +1489,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     affiliation: string,
     country: string,
     interests: string[]
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    verificationRequired?: boolean;
+    role?: UserRole;
+  }> => {
     try {
       const result = await authRegister({
         name: name.trim(),
@@ -1298,7 +1595,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'info'
         );
       }
-      return { success: true };
+      return { success: true, verificationRequired: result.verificationRequired };
     } catch (error) {
       return { success: false, error: getApiErrorMessage(error, 'Registration failed.') };
     }
@@ -1569,6 +1866,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           country: author.country,
           isCorresponding: author.isCorresponding,
         }));
+        const reviewerCopy = await buildServerReviewerCopy(data.sourceFile, 1, authors);
         const trackId = targetConf.cfp?.tracks?.length
           ? undefined
           : undefined;
@@ -1582,12 +1880,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           authors,
           coiInstitutions: data.coiList,
           manuscript,
+          ...reviewerCopy,
         });
         const mapped = mapServerPaper(paper);
         setPapers((prev) => upsertById(prev, [mapped]));
         await refreshServerWorkspace();
         recordEvent('SUBMIT_PAPER', `Author submitted ${paper.reference}: "${paper.title}"`, 'submission', paper.id, targetConferenceId);
         addToast('Paper Submitted', `Assigned reference ID ${paper.reference}.`, 'success');
+        if (!reviewerCopy.anonymization.authorBlockFound || reviewerCopy.anonymization.warning) {
+          addToast(
+            'Chair Review Required',
+            'The anonymized reviewer copy needs manual review before reviewers can access it.',
+            'warning'
+          );
+        }
         return paper.id;
       } catch (error) {
         addToast('Paper Submission Failed', getApiErrorMessage(error, 'Could not submit the manuscript.'), 'error');
@@ -1770,7 +2076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           to: co.email.trim(),
           subject: `You were added as a co-author on ${paperId} - ${targetConf.acronym}`,
           body: `Dear ${co.name || 'Colleague'},\n\n${authorUser.name} listed you as a co-author of "${newPaper.title}", submitted to ${targetConf.name}.\n\nYou do not have an AICMS account yet. Please register with this e-mail address (${co.email.trim()}). Your account starts as an Author account and is linked to this paper automatically, and your remaining details are taken from your profile.`,
-          actionUrl: `#/register?email=${encodeURIComponent(co.email.trim())}&coauthor=${token}`,
+          actionUrl: `#/invite/co-author/${encodeURIComponent(token)}`,
           actionText: 'Register and Join Paper',
           sentAt: now,
           type: 'invitation',
@@ -1890,7 +2196,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isServerRecordId(paperId)) {
       try {
         let manuscript: PaperManuscriptInput | undefined;
-        if (updates.sourceFile) manuscript = await serverFileToApiInput(updates.sourceFile);
+        let reviewerCopy:
+          | { anonymizedManuscript?: PaperManuscriptInput; anonymization: AnonymizationMetadata }
+          | undefined;
+        if (updates.sourceFile) {
+          manuscript = await serverFileToApiInput(updates.sourceFile);
+          const nextVersion = target.files.reduce((max, file) => Math.max(max, file.version || 1), 1) + 1;
+          reviewerCopy = await buildServerReviewerCopy(updates.sourceFile, nextVersion, target.authors);
+        }
         const trackId = target.track
           ? conferences
               .find((conference) => conference.id === target.conferenceId)
@@ -1903,12 +2216,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(updates.abstract !== undefined ? { abstract: updates.abstract } : {}),
           ...(updates.keywords !== undefined ? { keywords: updates.keywords } : {}),
           ...(updates.type !== undefined ? { paperType: updates.type } : {}),
+          authors: target.authors.map((author) => ({
+            name: author.name,
+            email: author.email,
+            affiliation: author.affiliation,
+            country: author.country,
+            isCorresponding: author.isCorresponding,
+          })),
           ...(trackId ? { trackId } : {}),
           ...(manuscript ? { manuscript } : {}),
+          ...(reviewerCopy ?? {}),
         });
         setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
         await refreshServerWorkspace();
         addToast('Submission Updated', 'Your server-backed submission was updated.', 'success');
+        if (reviewerCopy && (!reviewerCopy.anonymization.authorBlockFound || reviewerCopy.anonymization.warning)) {
+          addToast(
+            'Chair Review Required',
+            'The anonymized reviewer copy needs manual review before reviewers can access it.',
+            'warning'
+          );
+        }
         return { success: true };
       } catch (error) {
         const message = getApiErrorMessage(error, 'Could not update the submission.');
@@ -2066,10 +2394,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       try {
         const manuscript = await serverFileToApiInput(file.sourceFile);
-        const { paper } = await reviseServerPaper(paperId, manuscript, notes);
+        const targetPaper = papers.find((paper) => paper.id === paperId);
+        const nextVersion = targetPaper
+          ? targetPaper.files.reduce((max, existingFile) => Math.max(max, existingFile.version || 1), 1) + 1
+          : 1;
+        const reviewerCopy = targetPaper
+          ? await buildServerReviewerCopy(file.sourceFile, nextVersion, targetPaper.authors)
+          : {
+              anonymization: {
+                authorBlockFound: false,
+                redactedItems: [],
+                warning: 'The current author list was unavailable during anonymization.',
+              },
+            };
+        const { paper } = await reviseServerPaper(paperId, {
+          manuscript,
+          ...reviewerCopy,
+          ...(notes ? { note: notes } : {}),
+        });
         setPapers((prev) => upsertById(prev, [mapServerPaper(paper)]));
         await refreshServerWorkspace();
         addToast('Revision Submitted', `Revision uploaded for ${paper.reference}.`, 'success');
+        if (!reviewerCopy.anonymization.authorBlockFound || reviewerCopy.anonymization.warning) {
+          addToast(
+            'Chair Review Required',
+            'The anonymized reviewer copy needs manual review before reviewers can access it.',
+            'warning'
+          );
+        }
       } catch (error) {
         addToast('Revision Failed', getApiErrorMessage(error, 'Could not submit the revision.'), 'error');
       }
@@ -2399,11 +2751,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     assignmentsRef.current = nextAssignments;
     setAssignments(nextAssignments);
 
+    if (isServerRecordId(paper.id)) {
+      void createServerAssignment(paper.conferenceId, {
+        paperId,
+        reviewerId: normalizedReviewerId,
+        conflictOverridden: conflictOverridden ?? false,
+        ...(reason ? { conflictReason: reason } : {}),
+      })
+        .then(({ assignment }) => {
+          const persisted = mapServerAssignment(assignment);
+          const next = assignmentsRef.current.map((entry) =>
+            entry.id === newAssignment.id ? persisted : entry
+          );
+          assignmentsRef.current = next;
+          setAssignments(next);
+          void refreshServerWorkspace();
+        })
+        .catch((error) => {
+          const next = assignmentsRef.current.filter((entry) => entry.id !== newAssignment.id);
+          assignmentsRef.current = next;
+          setAssignments(next);
+          addToast(
+            'Assignment Save Failed',
+            getApiErrorMessage(error, 'Could not persist the reviewer assignment.'),
+            'error'
+          );
+        });
+    }
+
     // Notify reviewer if they are a registered user
     const targetUser = users.find(
       (u) => u.id === normalizedReviewerId || u.id === reviewerId || u.email === rev.email
     );
-    if (targetUser) {
+    if (targetUser && !isServerRecordId(paper.id)) {
       setNotifications((prev) => [
         {
           id: `notif-${Date.now()}-asgn`,
@@ -2432,6 +2812,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextAssignments = currentAssignments.filter((a) => a.id !== assignmentId);
     assignmentsRef.current = nextAssignments;
     setAssignments(nextAssignments);
+    const paper = papers.find((entry) => entry.id === target.paperId);
+    if (paper && isServerRecordId(paper.id) && isServerRecordId(target.id)) {
+      void cancelServerAssignment(paper.conferenceId, target.id)
+        .then(() => refreshServerAssignments(paper.conferenceId))
+        .catch((error) => {
+          const restored = [...assignmentsRef.current, target];
+          assignmentsRef.current = restored;
+          setAssignments(restored);
+          addToast(
+            'Assignment Removal Failed',
+            getApiErrorMessage(error, 'Could not cancel the persisted assignment.'),
+            'error'
+          );
+        });
+    }
     recordEvent('UNASSIGN_REVIEWER', `Removed assignment on ${target.paperId}`, 'assignment', target.paperId);
     addToast('Assignment Removed', `Assignment for paper ${target.paperId} cancelled.`, 'info');
   };
@@ -2556,6 +2951,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       assignmentsRef.current = nextAssignments;
       setAssignments(nextAssignments);
 
+      newAssignments.forEach((assignment) => {
+        const paper = papers.find((entry) => entry.id === assignment.paperId);
+        if (!paper || !isServerRecordId(paper.id)) return;
+        void createServerAssignment(paper.conferenceId, {
+          paperId: paper.id,
+          reviewerId: assignment.reviewerId,
+        })
+          .then(({ assignment: persisted }) => {
+            const mapped = mapServerAssignment(persisted);
+            const next = assignmentsRef.current.map((entry) =>
+              entry.id === assignment.id ? mapped : entry
+            );
+            assignmentsRef.current = next;
+            setAssignments(next);
+          })
+          .catch((error) => {
+            const next = assignmentsRef.current.filter((entry) => entry.id !== assignment.id);
+            assignmentsRef.current = next;
+            setAssignments(next);
+            addToast(
+              'Assignment Save Failed',
+              getApiErrorMessage(error, 'Could not persist an automatically generated assignment.'),
+              'error'
+            );
+          });
+      });
+
       const newNotifications: AppNotification[] = [];
       newAssignments.forEach((assignment, index) => {
         const member = committee.find((candidate) => reviewerMatchesId(candidate, assignment.reviewerId));
@@ -2563,7 +2985,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (user) => user.id === assignment.reviewerId || user.email === member?.email
         );
         const paper = papers.find((candidate) => candidate.id === assignment.paperId);
-        if (!targetUser) return;
+        if (!targetUser || (paper && isServerRecordId(paper.id))) return;
 
         newNotifications.push({
           id: `notif-${Date.now()}-auto-${index}`,
@@ -3560,6 +3982,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveBids,
         assignReviewer,
         unassignReviewer,
+        refreshServerAssignments,
         updateAssignmentConstraints,
         autoAssignReviewers,
         saveReview,

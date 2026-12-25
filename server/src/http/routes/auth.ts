@@ -14,7 +14,8 @@ import type { OAuthProviderName, OAuthService } from '../../auth/oauthService.js
 import {
   authCookieOptions,
   clearAuthCookieOptions,
-  type IssuedSession,
+  clearSessionCookies,
+  setSessionCookies,
 } from '../../auth/session.js';
 import { AppError } from '../errors.js';
 import { validate } from '../middleware/validate.js';
@@ -110,22 +111,6 @@ const bodyOf = <T>(req: Request): T => req.validated?.body as T;
 const paramsOf = <T>(req: Request): T => req.validated?.params as T;
 const queryOf = <T>(req: Request): T => req.validated?.query as T;
 
-const setSessionCookies = (
-  res: Response,
-  config: AppConfig,
-  session: IssuedSession
-): void => {
-  const maxAge = Math.max(0, session.expiresAt.getTime() - Date.now());
-  res.cookie(config.cookieNames.session, session.rawToken, authCookieOptions(config, maxAge, true));
-  res.cookie(config.cookieNames.csrf, session.csrfToken, authCookieOptions(config, maxAge, false));
-  res.clearCookie(config.cookieNames.twoFactor, clearAuthCookieOptions(config, true));
-};
-
-const clearSessionCookies = (res: Response, config: AppConfig): void => {
-  res.clearCookie(config.cookieNames.session, clearAuthCookieOptions(config, true));
-  res.clearCookie(config.cookieNames.csrf, clearAuthCookieOptions(config, false));
-};
-
 const setOAuthStateCookie = (res: Response, config: AppConfig, value: string, maxAgeMs: number) => {
   res.cookie(config.cookieNames.oauthState, value, {
     ...authCookieOptions(config, maxAgeMs, true),
@@ -190,11 +175,13 @@ export const createAuthRouter = ({
     validate({ body: registerSchema }),
     async (req, res) => {
       const result = await authService.register(bodyOf(req), contextOf(req));
+      // Registration never creates a session: the account must verify its
+      // e-mail address before signing in.
       sendData(
         res,
         {
           user: result.user,
-          verificationRequired: true,
+          verificationRequired: result.verificationRequired,
         },
         201
       );

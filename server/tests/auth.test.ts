@@ -193,6 +193,68 @@ describe('authentication API', () => {
     expect(mailer.messages.filter((entry) => entry.to === 'ayesha@example.test')).toHaveLength(1);
   });
 
+  it('keeps new accounts unverified and signed out even when REQUIRE_EMAIL_VERIFICATION is false', async () => {
+    const { app, mailer } = createAuthTestApp(database, {
+      env: { REQUIRE_EMAIL_VERIFICATION: 'false' },
+    });
+    const response = await request(app)
+      .post('/api/v1/auth/register')
+      .send(registration({ email: '  Ayesha@Example.TEST ' }));
+
+    expect(response.status).toBe(201);
+    expect(response.body.data.verificationRequired).toBe(true);
+    expect(response.body.data.user).toMatchObject({
+      email: 'ayesha@example.test',
+      name: 'Ayesha Khan',
+      emailVerified: false,
+    });
+    expect(cookieString(response, 'aicms_session')).toBeUndefined();
+    expect(cookieString(response, 'aicms_csrf')).toBeUndefined();
+    expect(mailer.messages).toHaveLength(1);
+    expect(mailer.messages[0]?.text).toMatch(/verify-email\?token=/);
+
+    const user = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'ayesha@example.test' },
+    });
+    expect(user.emailVerifiedAt).toBeNull();
+    expect(
+      await database.prisma.emailVerificationToken.count({ where: { userId: user.id, usedAt: null } })
+    ).toBe(1);
+  });
+
+  it('refuses unverified login even when REQUIRE_EMAIL_VERIFICATION is false', async () => {
+    const verifiedMode = createAuthTestApp(database);
+    const registrationResponse = await request(verifiedMode.app)
+      .post('/api/v1/auth/register')
+      .send(registration());
+    expect(registrationResponse.body.data.verificationRequired).toBe(true);
+
+    const disabledMailer = new CaptureMailer();
+    const disabledMode = createAuthTestApp(database, {
+      env: { REQUIRE_EMAIL_VERIFICATION: 'false' },
+      mailer: disabledMailer,
+    });
+    const login = await request(disabledMode.app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'ayesha@example.test', password: PASSWORD });
+
+    expect(login.status).toBe(403);
+    expect(login.body.error.code).toBe('EMAIL_NOT_VERIFIED');
+    expect(login.body.error.message).toMatch(/Verify your e-mail address before signing in/);
+    expect(cookieString(login, 'aicms_session')).toBeUndefined();
+    expect(disabledMailer.messages).toHaveLength(0);
+
+    const user = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'ayesha@example.test' },
+    });
+    expect(user.emailVerifiedAt).toBeNull();
+    const verificationTokens = await database.prisma.emailVerificationToken.findMany({
+      where: { userId: user.id },
+    });
+    expect(verificationTokens.length).toBeGreaterThan(0);
+    expect(verificationTokens.every((token) => token.usedAt === null)).toBe(true);
+  });
+
   it('validates registration and login inputs', async () => {
     const { app } = createAuthTestApp(database);
 

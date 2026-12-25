@@ -14,6 +14,12 @@ describe('environment configuration', () => {
     expect(config.trustProxy).toBe(false);
     expect(config.rateLimitMax).toBe(300);
     expect(config.jsonBodyLimit).toBe('1mb');
+    expect(config.requireEmailVerification).toBe(true);
+    expect(loadConfig({
+      NODE_ENV: 'development',
+      DATABASE_URL: 'postgresql://aicms:aicms@localhost:5432/aicms',
+      REQUIRE_EMAIL_VERIFICATION: 'false',
+    }).requireEmailVerification).toBe(false);
   });
 
   it('normalizes multiple comma-separated origins', () => {
@@ -90,15 +96,22 @@ describe('environment configuration', () => {
         ...overrides,
       });
 
-    it('loads a valid production configuration', () => {
+    it('loads a valid production configuration and requires e-mail verification', () => {
       const config = loadConfig(productionEnv());
 
       expect(config.isProduction).toBe(true);
+      expect(config.requireEmailVerification).toBe(true);
       expect(config.authSecret).toHaveLength(48);
       expect(config.twoFactorEncryptionKey).toHaveLength(32);
       expect(config.mailTransport).toBe('smtp');
       expect(config.appUrl).toBe('https://app.example.test');
       expect(config.oauth).toEqual({ google: null, microsoft: null });
+    });
+
+    it('does not allow e-mail verification to be disabled in production', () => {
+      expect(() => loadConfig(productionEnv({ REQUIRE_EMAIL_VERIFICATION: 'false' }))).toThrow(
+        /REQUIRE_EMAIL_VERIFICATION cannot be false in production/
+      );
     });
 
     it('requires strong auth secrets without echoing their values', () => {

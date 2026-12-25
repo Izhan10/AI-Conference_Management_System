@@ -5,6 +5,7 @@ import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { CommitteeMember } from '../../types';
 import { exportToCsv } from '../../services/mockFiles';
+import { isServerRecordId } from '../../services/conferenceApi';
 
 const reviewerIdentityIds = (member: CommitteeMember): string[] =>
   Array.from(new Set([member.id, member.userId].filter((id): id is string => Boolean(id))));
@@ -22,6 +23,7 @@ export const ChairAssignmentPage: React.FC = () => {
     updateAssignmentConstraints,
     assignReviewer,
     unassignReviewer,
+    refreshServerAssignments,
     autoAssignReviewers,
     activeConference,
     activeConferenceId,
@@ -55,6 +57,14 @@ export const ChairAssignmentPage: React.FC = () => {
       setSelectedPaperId(queryPaper);
     }
   }, [queryPaper, confPapers]);
+
+  useEffect(() => {
+    if (isServerRecordId(activeConferenceId)) {
+      void refreshServerAssignments(activeConferenceId);
+    }
+    // Refresh when the active conference changes; the context action is stable for this request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConferenceId]);
 
   const selectedPaper = confPapers.find((p) => p.id === selectedPaperId) || confPapers[0];
 

@@ -27,6 +27,12 @@ const authorSchema = z.object({
   isCorresponding: z.boolean().optional(),
 });
 
+const anonymizationSchema = z.object({
+  authorBlockFound: z.boolean(),
+  redactedItems: z.array(z.string().trim().min(1).max(100)).max(30),
+  warning: z.string().trim().max(1000).optional(),
+});
+
 const submitSchema = z.object({
   conferenceId: uuidSchema,
   trackId: uuidSchema.optional(),
@@ -37,6 +43,8 @@ const submitSchema = z.object({
   authors: z.array(authorSchema).min(1).max(50),
   coiInstitutions: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
   manuscript: manuscriptSchema,
+  anonymizedManuscript: manuscriptSchema.optional(),
+  anonymization: anonymizationSchema.optional(),
   supplementaryFiles: z.array(z.object({
     originalFileName: z.string().trim().min(1).max(255),
     mimeType: z.string().trim().min(1).max(100),
@@ -53,12 +61,17 @@ const updateSchema = z.object({
   keywords: z.array(z.string().trim().min(1).max(80)).min(1).max(30).optional(),
   trackId: uuidSchema.optional(),
   paperType: z.string().trim().min(2).max(80).optional(),
+  authors: z.array(authorSchema).min(1).max(50).optional(),
   manuscript: manuscriptSchema.optional(),
+  anonymizedManuscript: manuscriptSchema.optional(),
+  anonymization: anonymizationSchema.optional(),
   note: z.string().trim().max(5000).optional(),
 });
 
 const revisionSchema = z.object({
   manuscript: manuscriptSchema,
+  anonymizedManuscript: manuscriptSchema.optional(),
+  anonymization: anonymizationSchema.optional(),
   note: z.string().trim().max(5000).optional(),
 });
 
@@ -153,6 +166,22 @@ export interface PaperRouterDependencies {
   paperService: ReturnType<typeof createPaperService>;
 }
 
+export const createPublicCoAuthorInvitationRouter = (
+  paperService: ReturnType<typeof createPaperService>
+): Router => {
+  const router = Router();
+  router.get(
+    '/co-author-invitations/:token',
+    validate({ params: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }) }),
+    async (req, res) => {
+      const { token } = paramsOf<{ token: string }>(req);
+      const invitation = await paperService.getCoAuthorInvitation(token);
+      sendData(res, { invitation });
+    }
+  );
+  return router;
+};
+
 export const createPaperRouter = ({ config, paperService }: PaperRouterDependencies): Router => {
   const router = Router();
   const windowMs = 15 * 60 * 1000;
@@ -166,6 +195,31 @@ export const createPaperRouter = ({ config, paperService }: PaperRouterDependenc
     });
 
   router.use(requireAuth);
+
+  router.get('/reviewer/papers', limitFor(60), async (req, res) => {
+    const conferenceId = typeof req.query.conferenceId === 'string' ? req.query.conferenceId : undefined;
+    if (conferenceId && !uuidSchema.safeParse(conferenceId).success) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'conferenceId must be a valid UUID.');
+    }
+    const papers = await paperService.getReviewerPaperList(actorOf(req), conferenceId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    sendData(res, { papers });
+  });
+
+  router.get(
+    '/reviewer/papers/:paperId/file',
+    limitFor(30),
+    validate({ params: paperParams }),
+    async (req, res) => {
+      const { paperId } = paramsOf<{ paperId: string }>(req);
+      const file = await paperService.downloadReviewerPaperFile(actorOf(req), paperId);
+      res.setHeader('Content-Type', file.mimeType);
+      res.setHeader('Content-Disposition', 'attachment; filename="review-copy.pdf"');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Length', file.bytes.length.toString());
+      res.send(file.bytes);
+    }
+  );
 
   router.get('/papers', limitFor(60), async (req, res) => {
     const conferenceId = typeof req.query.conferenceId === 'string' ? req.query.conferenceId : undefined;
@@ -192,8 +246,17 @@ export const createPaperRouter = ({ config, paperService }: PaperRouterDependenc
   });
 
   router.post('/papers/:paperId/revise', requireCsrf(config), limitFor(20), validate({ params: paperParams, body: revisionSchema }), async (req, res) => {
-    const input = bodyOf<{ manuscript: z.infer<typeof manuscriptSchema>; note?: string }>(req);
-    const paper = await paperService.revisePaper(actorOf(req), paramsOf<{ paperId: string }>(req).paperId, input.manuscript, input.note);
+    const input = bodyOf<{
+      manuscript: z.infer<typeof manuscriptSchema>;
+      anonymizedManuscript?: z.infer<typeof manuscriptSchema>;
+      anonymization?: z.infer<typeof anonymizationSchema>;
+      note?: string;
+    }>(req);
+    const paper = await paperService.revisePaper(
+      actorOf(req),
+      paramsOf<{ paperId: string }>(req).paperId,
+      input
+    );
     sendData(res, { paper: paperDto(paper) });
   });
 

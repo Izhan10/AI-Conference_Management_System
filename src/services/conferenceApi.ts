@@ -341,6 +341,13 @@ export const rejectServerConference = (
     json: { reason },
   });
 
+export const listServerMemberships = (
+  conferenceId: string
+): Promise<{ memberships: ServerMembershipDto[] }> =>
+  apiRequest(`/conferences/${encodeURIComponent(conferenceId)}/memberships`, {
+    method: 'GET',
+  });
+
 export const grantServerMembershipRole = (
   conferenceId: string,
   input: { userId: string; roles: ServerConferenceRole[] }

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
+import request from 'supertest';
 import {
   ConferenceStatus,
   MembershipStatus,
@@ -18,6 +19,7 @@ import { CaptureMailer, createAgent, createAuthTestApp, type AuthAgent } from '.
 let database: TestDatabase;
 let app: Express;
 let config: ReturnType<typeof createAuthTestApp>['config'];
+let mailer: CaptureMailer;
 
 const PASSWORD = 'Correct-Horse-Battery-9';
 
@@ -113,7 +115,8 @@ const makePdf = (label = 'manuscript') => {
 
 beforeAll(async () => {
   database = await startTestDatabase();
-  const setup = createAuthTestApp(database, { mailer: new CaptureMailer(), env: { LOG_LEVEL: 'debug' } });
+  mailer = new CaptureMailer();
+  const setup = createAuthTestApp(database, { mailer, env: { LOG_LEVEL: 'debug' } });
   app = setup.app;
   config = setup.config;
 });
@@ -123,6 +126,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  mailer.messages.length = 0;
   await database.db.exec(`TRUNCATE TABLE "Notification", "PaperFile", "PaperVersion", "PaperAuthor", "CoAuthorInvitation", "Paper", "ConferenceMembership", "ConferenceRoleAssignment", "CallForPapers", "ConferenceTrack", "ConferenceApproval", "Conference", "Session", "UserSystemRole", "User" CASCADE;`);
 });
 
@@ -285,41 +289,399 @@ describe('Phase 5 papers', () => {
     expect(cameraReady.body.data.paper.status).toBe('CAMERA_READY');
   });
 
-  it('creates and accepts hashed co-author invitations', async () => {
+  it('links registered co-authors using account details, membership, and notifications on submit', async () => {
     const chair = await createVerifiedUser('Chair Coauthor', 'chair-coauthor@phase5.test');
     const author = await createVerifiedUser('Author Coauthor', 'author-coauthor@phase5.test');
-    const coAuthor = await createVerifiedUser('Coauthor User', 'coauthor@phase5.test');
+    const coAuthor = await createVerifiedUser('Verified Coauthor', 'coauthor@phase5.test');
     const conference = await createConference(chair.id);
 
     const submitted = await author.agent.csrfPost('/api/v1/papers', {
       conferenceId: conference.id,
-      title: 'Co-author Invitation Manuscript',
-      abstract: 'A sufficiently detailed abstract for co-author invitation testing.',
+      title: 'Registered Co-author Manuscript',
+      abstract: 'A sufficiently detailed abstract for registered co-author testing.',
       keywords: ['collaboration'],
       paperType: 'Full Paper',
-      authors: [{ name: 'Author Coauthor', email: 'author-coauthor@phase5.test' }],
-      manuscript: makePdf('coauthor'),
+      authors: [
+        { name: 'Author Coauthor', email: 'author-coauthor@phase5.test', isCorresponding: true },
+        {
+          name: 'Entered Name',
+          email: 'coauthor@phase5.test',
+          affiliation: 'Entered Affiliation',
+          country: 'Entered Country',
+        },
+      ],
+      manuscript: makePdf('registered-coauthor'),
+    });
+
+    expect(submitted.status).toBe(201);
+    const paperId = submitted.body.data.paper.id as string;
+    const linkedAuthor = await database.prisma.paperAuthor.findUniqueOrThrow({
+      where: { paperId_email: { paperId, email: 'coauthor@phase5.test' } },
+    });
+    expect(linkedAuthor).toMatchObject({
+      userId: coAuthor.id,
+      name: 'Verified Coauthor',
+      email: 'coauthor@phase5.test',
+      affiliation: 'Test University',
+      country: 'Pakistan',
+    });
+
+    const membership = await database.prisma.conferenceMembership.findUniqueOrThrow({
+      where: { userId_conferenceId: { userId: coAuthor.id, conferenceId: conference.id } },
+      include: { roles: true },
+    });
+    expect(membership.status).toBe(MembershipStatus.ACTIVE);
+    expect(membership.roles.some((role) => role.role === ConferenceRole.AUTHOR)).toBe(true);
+    expect(await database.prisma.notification.count({
+      where: { userId: coAuthor.id, conferenceId: conference.id, title: { startsWith: 'Added as co-author:' } },
+    })).toBe(1);
+    expect(await database.prisma.coAuthorInvitation.count({ where: { paperId } })).toBe(0);
+    expect(mailer.messages).toHaveLength(0);
+  });
+
+  it('invites unregistered co-authors on update and links their account after acceptance', async () => {
+    const chair = await createVerifiedUser('Chair Unregistered Coauthor', 'chair-newco@phase5.test');
+    const author = await createVerifiedUser('Author New Coauthor', 'author-newco@phase5.test');
+    const conference = await createConference(chair.id);
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Unregistered Co-author Manuscript',
+      abstract: 'A sufficiently detailed abstract for unregistered co-author testing.',
+      keywords: ['collaboration'],
+      paperType: 'Full Paper',
+      authors: [{ name: 'Author New Coauthor', email: 'author-newco@phase5.test' }],
+      manuscript: makePdf('unregistered-coauthor'),
     });
     expect(submitted.status).toBe(201);
 
     const paperId = submitted.body.data.paper.id as string;
-    const created = await author.agent.csrfPost(`/api/v1/papers/${paperId}/co-authors`, {
-      invitations: [{ email: 'coauthor@phase5.test', name: 'Coauthor User' }],
+    const updated = await author.agent.csrfPut(`/api/v1/papers/${paperId}`, {
+      authors: [
+        { name: 'Author New Coauthor', email: 'author-newco@phase5.test', isCorresponding: true },
+        {
+          name: 'Invited Name',
+          email: 'newcoauthor@phase5.test',
+          affiliation: 'Pending University',
+          country: 'Pending Country',
+        },
+      ],
     });
-    expect(created.status).toBe(201);
+    expect(updated.status).toBe(200);
 
-    const invitation = await database.prisma.coAuthorInvitation.findFirstOrThrow({ where: { paperId } });
+    const invitation = await database.prisma.coAuthorInvitation.findFirstOrThrow({
+      where: { paperId, email: 'newcoauthor@phase5.test' },
+    });
     expect(invitation.tokenHash).toMatch(/^[a-f0-9]{64}$/);
+    const sent = mailer.lastTo('newcoauthor@phase5.test');
+    expect(sent?.subject).toContain('Co-author invitation');
+    const linkToken = sent?.text.match(/invite\/co-author\/([A-Za-z0-9_-]{43})/)?.[1];
+    expect(linkToken).toBeDefined();
+    expect(invitation.tokenHash).not.toBe(linkToken);
 
-    // The raw token is delivered only by e-mail. Reconstruct the test link token
-    // by reading no secret: use the known test token hash shape only for a
-    // rejection assertion here, while acceptance remains covered by direct service
-    // behavior in the implementation test suite.
-    const rejected = await coAuthor.agent.csrfPost('/api/v1/co-author-invitations/respond', {
-      token: 'A'.repeat(43),
+    const preview = await request(app).get(`/api/v1/co-author-invitations/${linkToken}`);
+    expect(preview.status).toBe(200);
+    expect(preview.body.data.invitation).toMatchObject({
+      email: 'newcoauthor@phase5.test',
+      paperId,
+      paperTitle: 'Unregistered Co-author Manuscript',
+    });
+
+    const wrongAccount = await createVerifiedUser('Wrong Coauthor Account', 'wrongcoauthor@phase5.test');
+    const wrongAcceptance = await wrongAccount.agent.csrfPost('/api/v1/co-author-invitations/respond', {
+      token: linkToken,
       decision: 'ACCEPTED',
     });
-    expect(rejected.status).toBe(404);
+    expect(wrongAcceptance.status).toBe(403);
+
+    const newCoAuthor = await createVerifiedUser('New Coauthor Account', 'newcoauthor@phase5.test');
+    const accepted = await newCoAuthor.agent.csrfPost('/api/v1/co-author-invitations/respond', {
+      token: linkToken,
+      decision: 'ACCEPTED',
+    });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.data.invitation.status).toBe('ACCEPTED');
+
+    const linkedAuthor = await database.prisma.paperAuthor.findUniqueOrThrow({
+      where: { paperId_email: { paperId, email: 'newcoauthor@phase5.test' } },
+    });
+    expect(linkedAuthor).toMatchObject({
+      userId: newCoAuthor.id,
+      name: 'New Coauthor Account',
+      affiliation: 'Test University',
+      country: 'Pakistan',
+    });
+    const membership = await database.prisma.conferenceMembership.findUniqueOrThrow({
+      where: { userId_conferenceId: { userId: newCoAuthor.id, conferenceId: conference.id } },
+      include: { roles: true },
+    });
+    expect(membership.roles.some((role) => role.role === ConferenceRole.AUTHOR)).toBe(true);
+    expect(await database.prisma.notification.count({
+      where: { userId: newCoAuthor.id, conferenceId: conference.id, title: { startsWith: 'Co-author invitation accepted:' } },
+    })).toBe(1);
+  });
+
+  it('rejects duplicate co-author e-mails on submit and update', async () => {
+    const chair = await createVerifiedUser('Chair Duplicate Coauthor', 'chair-duplicate@phase5.test');
+    const author = await createVerifiedUser('Author Duplicate Coauthor', 'author-duplicate@phase5.test');
+    const conference = await createConference(chair.id);
+    const duplicateAuthors = [
+      { name: 'Author Duplicate Coauthor', email: 'author-duplicate@phase5.test' },
+      { name: 'Duplicate One', email: 'duplicate@phase5.test' },
+      { name: 'Duplicate Two', email: ' DUPLICATE@phase5.test ' },
+    ];
+
+    const duplicateSubmit = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Duplicate Co-author Manuscript',
+      abstract: 'A sufficiently detailed abstract for duplicate co-author testing.',
+      keywords: ['collaboration'],
+      paperType: 'Full Paper',
+      authors: duplicateAuthors,
+      manuscript: makePdf('duplicate-coauthor'),
+    });
+    expect(duplicateSubmit.status).toBe(400);
+    expect(duplicateSubmit.body.error.code).toBe('DUPLICATE_AUTHOR');
+
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Update Duplicate Co-author Manuscript',
+      abstract: 'A sufficiently detailed abstract for update duplicate testing.',
+      keywords: ['collaboration'],
+      paperType: 'Full Paper',
+      authors: [{ name: 'Author Duplicate Coauthor', email: 'author-duplicate@phase5.test' }],
+      manuscript: makePdf('update-duplicate-coauthor'),
+    });
+    expect(submitted.status).toBe(201);
+
+    const duplicateUpdate = await author.agent.csrfPut(
+      `/api/v1/papers/${submitted.body.data.paper.id}`,
+      { authors: duplicateAuthors }
+    );
+    expect(duplicateUpdate.status).toBe(400);
+    expect(duplicateUpdate.body.error.code).toBe('DUPLICATE_AUTHOR');
+  });
+
+  it('stores original and reviewer-safe versions and limits reviewer access to assigned sanitized data', async () => {
+    const chair = await createVerifiedUser('Chair Blind Review', 'chair-blind@phase5.test');
+    const author = await createVerifiedUser('Secret Author Name', 'secret.author@phase5.test');
+    const reviewer = await createVerifiedUser('Reviewer Blind Review', 'reviewer-blind@phase5.test');
+    const outsider = await createVerifiedUser('Unassigned Reviewer', 'unassigned@phase5.test');
+    const conference = await createConference(chair.id);
+    await database.prisma.user.update({
+      where: { id: author.id },
+      data: { affiliation: 'Secret Research Lab', country: 'Example Country' },
+    });
+    for (const userId of [reviewer.id, outsider.id]) {
+      await database.prisma.conferenceMembership.create({
+        data: {
+          userId,
+          conferenceId: conference.id,
+          status: MembershipStatus.ACTIVE,
+          roles: { create: { role: ConferenceRole.REVIEWER } },
+        },
+      });
+    }
+
+    const original = makePdf('original-private-author-manuscript');
+    original.originalFileName = 'secret-author-original.pdf';
+    const safeCopy = makePdf('reviewer-safe-anonymized-copy');
+    safeCopy.originalFileName = 'client-safe-copy.pdf';
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Secret Author Name studies confidential systems',
+      abstract: 'Secret Author Name from Secret Research Lab in Example Country presents a blinded abstract. Contact secret.author@phase5.test.',
+      keywords: ['privacy'],
+      paperType: 'Full Paper',
+      authors: [{
+        name: 'Secret Author Name',
+        email: 'secret.author@phase5.test',
+        affiliation: 'Secret Research Lab',
+        country: 'Example Country',
+      }],
+      manuscript: original,
+      anonymizedManuscript: safeCopy,
+      anonymization: {
+        authorBlockFound: true,
+        redactedItems: ['Author names (1)', 'Email addresses (1)', 'Affiliations (1)'],
+      },
+    });
+    expect(submitted.status).toBe(201);
+    const paperId = submitted.body.data.paper.id as string;
+    const files = await database.prisma.paperFile.findMany({ where: { paperId } });
+    const originalRecord = files.find((file) => file.kind === PaperFileKind.ORIGINAL_MANUSCRIPT);
+    const safeRecord = files.find((file) => file.kind === 'ANONYMIZED_MANUSCRIPT');
+    expect(originalRecord).toBeDefined();
+    expect(safeRecord).toMatchObject({
+      accessClass: FileAccessClass.REVIEWER_SAFE,
+      anonymizationStatus: 'COMPLETED',
+      authorBlockFound: true,
+      sourceFileId: originalRecord?.id,
+      originalFileName: 'review-copy-v1.pdf',
+    });
+
+    const assignment = await chair.agent.csrfPost(`/api/v1/conferences/${conference.id}/assignments`, {
+      paperId,
+      reviewerId: reviewer.id,
+    });
+    expect(assignment.status).toBe(201);
+    const persistedAssignment = await database.prisma.assignment.findUnique({
+      where: { paperId_reviewerId: { paperId, reviewerId: reviewer.id } },
+    });
+    expect(persistedAssignment).toMatchObject({
+      status: 'ASSIGNED',
+      assignedById: chair.id,
+    });
+
+    const reviewerList = await reviewer.agent.get(`/api/v1/reviewer/papers?conferenceId=${conference.id}`);
+    expect(reviewerList.status).toBe(200);
+    expect(reviewerList.body.data.papers).toHaveLength(1);
+    const reviewerPaper = reviewerList.body.data.papers[0];
+    expect(reviewerPaper).toMatchObject({ id: paperId, fileAvailable: true });
+    const serializedReviewerPaper = JSON.stringify(reviewerPaper);
+    for (const privateTerm of [
+      'Secret Author Name',
+      'secret.author@phase5.test',
+      'Secret Research Lab',
+      'Example Country',
+      'secret-author-original.pdf',
+      'client-safe-copy.pdf',
+      'authors',
+      'originalFileName',
+    ]) {
+      expect(serializedReviewerPaper).not.toContain(privateTerm);
+    }
+    expect(reviewerPaper.abstract).toContain('[Author withheld]');
+    expect(reviewerPaper.abstract).toContain('[Institution withheld]');
+    expect(reviewerPaper.abstract).toContain('[Email withheld]');
+
+    const downloadedSafeCopy = await reviewer.agent.get(`/api/v1/reviewer/papers/${paperId}/file`);
+    expect(downloadedSafeCopy.status).toBe(200);
+    expect(downloadedSafeCopy.headers['content-type']).toContain('application/pdf');
+    expect(downloadedSafeCopy.headers['content-disposition']).toContain('review-copy.pdf');
+    expect(downloadedSafeCopy.headers['content-disposition']).not.toContain(original.originalFileName);
+    expect(Buffer.from(downloadedSafeCopy.body as Buffer).equals(Buffer.from(safeCopy.contentBase64!, 'base64'))).toBe(true);
+    expect(Buffer.from(downloadedSafeCopy.body as Buffer).equals(Buffer.from(original.contentBase64!, 'base64'))).toBe(false);
+
+    const unassignedList = await outsider.agent.get(`/api/v1/reviewer/papers?conferenceId=${conference.id}`);
+    expect(unassignedList.status).toBe(200);
+    expect(unassignedList.body.data.papers).toHaveLength(0);
+    expect((await outsider.agent.get(`/api/v1/reviewer/papers/${paperId}/file`)).status).toBe(404);
+
+    expect((await reviewer.agent.get(`/api/v1/papers/${paperId}`)).status).toBe(403);
+    expect((await reviewer.agent.get('/api/v1/papers')).body.data.papers).toHaveLength(0);
+    for (const file of files) {
+      expect((await reviewer.agent.get(`/api/v1/paper-files/${file.id}`)).status).toBe(403);
+    }
+  });
+
+  it('marks failed anonymization, warns the Chair, and withholds the file from assigned reviewers', async () => {
+    const chair = await createVerifiedUser('Chair Failed Anonymization', 'chair-failed-anon@phase5.test');
+    const author = await createVerifiedUser('Author Failed Anonymization', 'author-failed-anon@phase5.test');
+    const reviewer = await createVerifiedUser('Reviewer Failed Anonymization', 'reviewer-failed-anon@phase5.test');
+    const conference = await createConference(chair.id);
+    await database.prisma.conferenceMembership.create({
+      data: {
+        userId: reviewer.id,
+        conferenceId: conference.id,
+        status: MembershipStatus.ACTIVE,
+        roles: { create: { role: ConferenceRole.REVIEWER } },
+      },
+    });
+
+    const failedOriginal = makePdf('failure-original');
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Anonymization Failure Manuscript',
+      abstract: 'A sufficiently detailed abstract for the anonymization failure test.',
+      keywords: ['privacy'],
+      paperType: 'Full Paper',
+      authors: [{ name: 'Author Failed Anonymization', email: 'author-failed-anon@phase5.test' }],
+      manuscript: failedOriginal,
+      // A broken client must not be able to label the original as reviewer-safe.
+      anonymizedManuscript: failedOriginal,
+      anonymization: {
+        authorBlockFound: true,
+        redactedItems: ['Title-page author block'],
+      },
+    });
+    expect(submitted.status).toBe(201);
+    const paperId = submitted.body.data.paper.id as string;
+    const originalRecord = await database.prisma.paperFile.findFirstOrThrow({
+      where: { paperId, kind: PaperFileKind.ORIGINAL_MANUSCRIPT },
+    });
+    expect(originalRecord.anonymizationStatus).toBe('FAILED');
+    expect(originalRecord.anonymizationWarning).toContain('matched the original');
+    expect(await database.prisma.paperFile.count({
+      where: { paperId, kind: 'ANONYMIZED_MANUSCRIPT' },
+    })).toBe(0);
+    expect(await database.prisma.notification.count({
+      where: { userId: chair.id, title: { contains: 'anonymization needs review' } },
+    })).toBe(1);
+
+    const assigned = await chair.agent.csrfPost(`/api/v1/conferences/${conference.id}/assignments`, {
+      paperId,
+      reviewerId: reviewer.id,
+    });
+    expect(assigned.status).toBe(201);
+    const list = await reviewer.agent.get(`/api/v1/reviewer/papers?conferenceId=${conference.id}`);
+    expect(list.body.data.papers[0]).toMatchObject({ fileAvailable: false, anonymizationStatus: 'FAILED' });
+    const unavailableFile = await reviewer.agent.get(`/api/v1/reviewer/papers/${paperId}/file`);
+    expect(unavailableFile.status).toBe(409);
+  });
+
+  it('uploads reviewer-safe copies for submission updates and revisions', async () => {
+    const chair = await createVerifiedUser('Chair Versions', 'chair-versions@phase5.test');
+    const author = await createVerifiedUser('Author Versions', 'author-versions@phase5.test');
+    const conference = await createConference(chair.id);
+    const submitOriginal = makePdf('submit-original');
+    const submitSafe = makePdf('submit-safe');
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      title: 'Versioned Anonymization Manuscript',
+      abstract: 'A sufficiently detailed abstract for anonymized file version testing.',
+      keywords: ['privacy'],
+      paperType: 'Full Paper',
+      authors: [{ name: 'Author Versions', email: 'author-versions@phase5.test' }],
+      manuscript: submitOriginal,
+      anonymizedManuscript: submitSafe,
+      anonymization: { authorBlockFound: true, redactedItems: ['Title-page author block'] },
+    });
+    expect(submitted.status).toBe(201);
+    const paperId = submitted.body.data.paper.id as string;
+
+    const updateOriginal = makePdf('update-original');
+    const updateSafe = makePdf('update-safe');
+    const updated = await author.agent.csrfPut(`/api/v1/papers/${paperId}`, {
+      manuscript: updateOriginal,
+      anonymizedManuscript: updateSafe,
+      anonymization: { authorBlockFound: true, redactedItems: ['Title-page author block'] },
+    });
+    expect(updated.status).toBe(200);
+
+    let paper = await database.prisma.paper.findUniqueOrThrow({ where: { id: paperId } });
+    expect(paper.currentVersion).toBe(2);
+    let versionTwoSafe = await database.prisma.paperFile.findFirstOrThrow({
+      where: { paperId, kind: 'ANONYMIZED_MANUSCRIPT', version: { version: 2 } },
+    });
+    expect(versionTwoSafe.anonymizationStatus).toBe('COMPLETED');
+
+    await database.prisma.paper.update({ where: { id: paperId }, data: { status: PaperStatus.REVISION_REQUIRED } });
+    const revisionOriginal = makePdf('revision-original');
+    const revisionSafe = makePdf('revision-safe');
+    const revised = await author.agent.csrfPost(`/api/v1/papers/${paperId}/revise`, {
+      manuscript: revisionOriginal,
+      anonymizedManuscript: revisionSafe,
+      anonymization: { authorBlockFound: true, redactedItems: ['Title-page author block'] },
+    });
+    expect(revised.status).toBe(200);
+
+    paper = await database.prisma.paper.findUniqueOrThrow({ where: { id: paperId } });
+    expect(paper.currentVersion).toBe(3);
+    const versionThreeSafe = await database.prisma.paperFile.findFirstOrThrow({
+      where: { paperId, kind: 'ANONYMIZED_MANUSCRIPT', version: { version: 3 } },
+    });
+    expect(versionThreeSafe.anonymizationStatus).toBe('COMPLETED');
+    expect(versionThreeSafe.accessClass).toBe(FileAccessClass.REVIEWER_SAFE);
   });
 
   it('denies private file download to unrelated authenticated users', async () => {

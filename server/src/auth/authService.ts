@@ -157,9 +157,14 @@ export const createAuthService = ({
   const register = async (input: RegisterInput, context: AuthRequestContext) => {
     const email = normalizeEmail(input.email);
     const passwordHash = await hashPassword(input.password);
-    const rawToken = generateOpaqueToken(32);
-    const tokenHash = sha256Hex(rawToken);
-    const expiresAt = new Date(Date.now() + VERIFICATION_TOKEN_TTL_MINUTES * 60 * 1000);
+    // New accounts are always unverified: a verification token is created and
+    // no session is issued, so the user must confirm the e-mail before signing in.
+    const rawVerificationToken = generateOpaqueToken(32);
+    const verification = {
+      rawToken: rawVerificationToken,
+      tokenHash: sha256Hex(rawVerificationToken),
+      expiresAt: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MINUTES * 60 * 1000),
+    };
 
     let user: UserWithRoles;
     try {
@@ -176,7 +181,12 @@ export const createAuthService = ({
           include: { systemRoles: true },
         });
         await tx.emailVerificationToken.create({
-          data: { userId: created.id, email, tokenHash, expiresAt },
+          data: {
+            userId: created.id,
+            email,
+            tokenHash: verification.tokenHash,
+            expiresAt: verification.expiresAt,
+          },
         });
         return created;
       });
@@ -192,7 +202,7 @@ export const createAuthService = ({
     }
 
     await audit('REGISTER', context, { actorId: user.id, actorEmail: user.email });
-    const mail = buildVerificationEmail(config.appUrl, user.name, rawToken);
+    const mail = buildVerificationEmail(config.appUrl, user.name, verification.rawToken);
     await sendTransactionalEmail({
       prisma,
       mailer,
@@ -205,7 +215,10 @@ export const createAuthService = ({
       text: mail.text,
     });
 
-    return { user: toAuthUser(user) };
+    return {
+      user: toAuthUser(user),
+      verificationRequired: true,
+    };
   };
 
   const verifyEmail = async (rawToken: string, context: AuthRequestContext) => {
@@ -1029,6 +1042,78 @@ export const createAuthService = ({
     return user ? toAuthUser(user) : null;
   };
 
+  /**
+   * Development-only user switcher: ends the caller's session (if any), creates
+   * a normal session for the target user and records both in the audit log.
+   * It grants no role beyond what the target user already holds.
+   */
+  const devSwitchUser = async (
+    targetUserId: string,
+    previous: AuthenticatedSession | null,
+    context: AuthRequestContext
+  ) => {
+    const target = await findUserWithRoles({ id: targetUserId });
+    if (!target) {
+      throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
+    }
+
+    if (previous) {
+      await prisma.session.updateMany({
+        where: { id: previous.sessionId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await audit('LOGOUT', context, {
+        actorId: previous.user.id,
+        actorEmail: previous.user.email,
+        metadata: { reason: 'dev_user_switch' },
+      });
+    }
+
+    const session = await issueSession(prisma, config, target.id, context);
+    await audit('DEV_USER_SWITCHED', context, {
+      actorId: target.id,
+      actorEmail: target.email,
+      metadata: { previousUserId: previous?.user.id ?? null },
+    });
+
+    return { user: toAuthUser(target), session };
+  };
+
+  /** Accounts available in the development switcher with their current roles. */
+  const listSwitchableUsers = async () => {
+    const users = await prisma.user.findMany({
+      where: { deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: {
+        systemRoles: true,
+        memberships: {
+          include: {
+            roles: true,
+            conference: { select: { id: true, name: true, acronym: true, year: true } },
+          },
+        },
+      },
+    });
+
+    return users.map((user) => ({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      isTestAccount: user.email.endsWith('@aicms.local'),
+      systemRoles: user.systemRoles.map((entry) => entry.role),
+      conferenceRoles: user.memberships
+        .map((membership) => ({
+          conferenceId: membership.conferenceId,
+          conference: `${membership.conference.acronym} ${membership.conference.year}`,
+          name: membership.conference.name,
+          status: membership.status,
+          roles: membership.roles.map((entry) => entry.role),
+        }))
+        .sort((left, right) => left.conference.localeCompare(right.conference)),
+    }));
+  };
+
   return {
     register,
     verifyEmail,
@@ -1049,5 +1134,7 @@ export const createAuthService = ({
     revokeSession,
     revokeOtherSessions,
     getUser,
+    devSwitchUser,
+    listSwitchableUsers,
   };
 };

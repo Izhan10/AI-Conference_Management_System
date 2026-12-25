@@ -74,6 +74,57 @@ export interface PaperManuscriptInput {
   contentBase64: string;
 }
 
+export interface ServerCoAuthorInvitation {
+  id: string;
+  email: string;
+  name: string | null;
+  paperId: string;
+  status: 'PENDING' | 'ACCEPTED';
+  acceptedById: string | null;
+  expiresAt: string;
+  paperReference: string;
+  paperTitle: string;
+  conferenceId: string;
+  conferenceName: string;
+  conferenceAcronym: string;
+}
+
+export interface AnonymizationMetadata {
+  authorBlockFound: boolean;
+  redactedItems: string[];
+  warning?: string;
+}
+
+export interface ReviewerPaperSummary {
+  id: string;
+  assignmentId: string;
+  reference: string;
+  conferenceId: string;
+  title: string;
+  abstract: string;
+  keywords: string[];
+  paperType: string;
+  status: ServerPaperStatus;
+  currentVersion: number;
+  track: string | null;
+  assignmentStatus: 'ASSIGNED' | 'COMPLETED' | 'OVERDUE';
+  assignedAt: string;
+  anonymizationStatus: 'PENDING' | 'COMPLETED' | 'NEEDS_MANUAL_REVIEW' | 'FAILED';
+  fileAvailable: boolean;
+  fileSize: number | null;
+}
+
+export interface ServerReviewerAssignment {
+  id: string;
+  paperId: string;
+  reviewerId: string;
+  status: 'ASSIGNED' | 'DECLINED' | 'COMPLETED' | 'OVERDUE' | 'CANCELLED';
+  assignedBy: string;
+  assignedAt: string;
+  conflictOverridden: boolean;
+  conflictReason: string | null;
+}
+
 export interface SubmitServerPaperInput {
   conferenceId: string;
   trackId?: string;
@@ -90,8 +141,59 @@ export interface SubmitServerPaperInput {
   }>;
   coiInstitutions?: string[];
   manuscript: PaperManuscriptInput;
+  anonymizedManuscript?: PaperManuscriptInput;
+  anonymization?: AnonymizationMetadata;
   note?: string;
 }
+
+export const getServerCoAuthorInvitation = (
+  token: string
+): Promise<{ invitation: ServerCoAuthorInvitation }> =>
+  apiRequest(`/co-author-invitations/${encodeURIComponent(token)}`, { method: 'GET' });
+
+export const respondServerCoAuthorInvitation = (
+  token: string
+): Promise<{ invitation: { id: string; paperId: string; email: string; status: string } }> =>
+  apiRequest('/co-author-invitations/respond', {
+    method: 'POST',
+    json: { token, decision: 'ACCEPTED' },
+  });
+
+export const listReviewerPapers = (
+  conferenceId?: string
+): Promise<{ papers: ReviewerPaperSummary[] }> =>
+  apiRequest(
+    conferenceId
+      ? `/reviewer/papers?conferenceId=${encodeURIComponent(conferenceId)}`
+      : '/reviewer/papers',
+    { method: 'GET' }
+  );
+
+export const reviewerPaperFileUrl = (paperId: string): string =>
+  `/api/v1/reviewer/papers/${encodeURIComponent(paperId)}/file`;
+
+export const listServerAssignments = (
+  conferenceId: string
+): Promise<{ assignments: ServerReviewerAssignment[] }> =>
+  apiRequest(`/conferences/${encodeURIComponent(conferenceId)}/assignments`, { method: 'GET' });
+
+export const createServerAssignment = (
+  conferenceId: string,
+  input: { paperId: string; reviewerId: string; conflictOverridden?: boolean; conflictReason?: string }
+): Promise<{ assignment: ServerReviewerAssignment }> =>
+  apiRequest(`/conferences/${encodeURIComponent(conferenceId)}/assignments`, {
+    method: 'POST',
+    json: input,
+  });
+
+export const cancelServerAssignment = (
+  conferenceId: string,
+  assignmentId: string
+): Promise<{ assignment: ServerReviewerAssignment }> =>
+  apiRequest(
+    `/conferences/${encodeURIComponent(conferenceId)}/assignments/${encodeURIComponent(assignmentId)}`,
+    { method: 'DELETE' }
+  );
 
 export const listServerPapers = (conferenceId?: string): Promise<{ papers: ServerPaper[] }> =>
   apiRequest(conferenceId ? `/papers?conferenceId=${encodeURIComponent(conferenceId)}` : '/papers', {
@@ -112,7 +214,10 @@ export const updateServerSubmission = (
     keywords?: string[];
     trackId?: string;
     paperType?: string;
+    authors?: SubmitServerPaperInput['authors'];
     manuscript?: PaperManuscriptInput;
+    anonymizedManuscript?: PaperManuscriptInput;
+    anonymization?: AnonymizationMetadata;
     note?: string;
   }
 ): Promise<{ paper: ServerPaper }> =>
@@ -120,12 +225,16 @@ export const updateServerSubmission = (
 
 export const reviseServerPaper = (
   paperId: string,
-  manuscript: PaperManuscriptInput,
-  note?: string
+  input: {
+    manuscript: PaperManuscriptInput;
+    anonymizedManuscript?: PaperManuscriptInput;
+    anonymization?: AnonymizationMetadata;
+    note?: string;
+  }
 ): Promise<{ paper: ServerPaper }> =>
   apiRequest(`/papers/${encodeURIComponent(paperId)}/revise`, {
     method: 'POST',
-    json: { manuscript, ...(note ? { note } : {}) },
+    json: input,
   });
 
 export const uploadServerCameraReady = (
@@ -146,7 +255,7 @@ export const withdrawServerPaper = (paperId: string, reason?: string): Promise<{
 export const downloadServerPaperFileUrl = (fileId: string): string =>
   `/api/v1/paper-files/${encodeURIComponent(fileId)}`;
 
-export const fileToBase64 = (file: File): Promise<{ sha256: string; contentBase64: string }> =>
+export const fileToBase64 = (file: Blob): Promise<{ sha256: string; contentBase64: string }> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error ?? new Error('Could not read the selected PDF.'));

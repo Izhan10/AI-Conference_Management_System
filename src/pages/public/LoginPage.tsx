@@ -5,6 +5,14 @@ import { getRoleHomeRoute } from '../../utils/routes';
 import { getApiInfo, getOAuthStartUrl, type OAuthProvider } from '../../services/api';
 import { ShieldCheck, AlertCircle } from 'lucide-react';
 
+const postLoginRoute = (
+  returnTo: string | null,
+  role: Parameters<typeof getRoleHomeRoute>[0]
+): string =>
+  returnTo?.startsWith('/') && !returnTo.startsWith('//')
+    ? returnTo
+    : getRoleHomeRoute(role);
+
 const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   OAUTH_NOT_CONFIGURED:
     'That sign-in provider is not configured on this server. Use your e-mail and password instead.',
@@ -21,6 +29,7 @@ export const LoginPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const oauthStatus = searchParams.get('oauth');
   const oauthError = searchParams.get('oauth_error');
+  const returnTo = searchParams.get('returnTo');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -84,18 +93,18 @@ export const LoginPage: React.FC = () => {
     if (oauthStatus !== 'success' || !authReady) return;
     if (currentUser) {
       addToast('Signed In', `Welcome, ${currentUser.name}.`, 'success');
-      navigate(getRoleHomeRoute(currentUser.activeRole), { replace: true });
+      navigate(postLoginRoute(returnTo, currentUser.activeRole), { replace: true });
     } else {
       setError('Sign-in could not be completed. Please try again.');
     }
-  }, [oauthStatus, authReady, currentUser, navigate, addToast]);
+  }, [oauthStatus, authReady, currentUser, navigate, addToast, returnTo]);
 
   // Already signed-in visitors do not need the login form.
   useEffect(() => {
     if (authReady && currentUser && oauthStatus !== 'success') {
-      navigate(getRoleHomeRoute(currentUser.activeRole), { replace: true });
+      navigate(postLoginRoute(returnTo, currentUser.activeRole), { replace: true });
     }
-  }, [authReady, currentUser, oauthStatus, navigate]);
+  }, [authReady, currentUser, oauthStatus, navigate, returnTo]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,7 +123,7 @@ export const LoginPage: React.FC = () => {
         navigate('/two-factor');
         return;
       }
-      navigate(getRoleHomeRoute(result.role || 'Author'));
+      navigate(postLoginRoute(returnTo, result.role || 'Author'));
     } finally {
       setIsLoading(false);
     }
@@ -231,7 +240,7 @@ export const LoginPage: React.FC = () => {
         <div className="flex items-start gap-2 text-xs text-[#434653]">
           <ShieldCheck className="w-4 h-4 text-[#0045b7] shrink-0 mt-0.5" />
           <p className="m-0 leading-relaxed">
-            Accounts are protected with hashed passwords, e-mail verification, optional
+            Accounts are protected with hashed passwords, optional e-mail verification,
             authenticator-app two-factor authentication, and server-side sessions.
           </p>
         </div>

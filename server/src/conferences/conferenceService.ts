@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import {
   ApprovalDecision,
+  AssignmentStatus,
   ConferenceRole,
   ConferenceStatus,
   InvitationStatus,
@@ -916,6 +917,142 @@ export const createConferenceService = ({
     return rows;
   };
 
+  const toAssignmentDto = (assignment: {
+    id: string;
+    paperId: string;
+    reviewerId: string;
+    status: AssignmentStatus;
+    assignedById: string;
+    assignedAt: Date;
+    conflictOverridden: boolean;
+    conflictReason: string | null;
+  }) => ({
+    id: assignment.id,
+    paperId: assignment.paperId,
+    reviewerId: assignment.reviewerId,
+    status: assignment.status,
+    assignedBy: assignment.assignedById,
+    assignedAt: assignment.assignedAt.toISOString(),
+    conflictOverridden: assignment.conflictOverridden,
+    conflictReason: assignment.conflictReason,
+  });
+
+  const listConferenceAssignments = async (actor: UserWithRoles, conferenceId: string) => {
+    await requireConferenceChair(prisma, actor, conferenceId);
+    const assignments = await prisma.assignment.findMany({
+      where: { paper: { conferenceId }, status: { not: AssignmentStatus.CANCELLED } },
+      orderBy: { assignedAt: 'desc' },
+    });
+    return assignments.map(toAssignmentDto);
+  };
+
+  const createReviewerAssignment = async (
+    actor: UserWithRoles,
+    conferenceId: string,
+    input: {
+      paperId: string;
+      reviewerId: string;
+      conflictOverridden?: boolean;
+      conflictReason?: string;
+    },
+    context: ActionContext
+  ) => {
+    await requireConferenceChair(prisma, actor, conferenceId);
+    const paper = await prisma.paper.findUnique({
+      where: { id: input.paperId },
+      select: { id: true, conferenceId: true, reference: true },
+    });
+    if (!paper || paper.conferenceId !== conferenceId) {
+      throw new AppError(404, 'PAPER_NOT_FOUND', 'Paper not found in this conference.');
+    }
+
+    const membership = await getActiveMembership(prisma, input.reviewerId, conferenceId);
+    if (
+      !membership ||
+      membership.status !== MembershipStatus.ACTIVE ||
+      !hasConferenceRole(membership.roles, ConferenceRole.REVIEWER)
+    ) {
+      throw new AppError(409, 'REVIEWER_NOT_ACTIVE', 'The selected user is not an active Reviewer in this conference.');
+    }
+
+    const now = new Date();
+    const assignment = await prisma.$transaction(async (tx) => {
+      const saved = await tx.assignment.upsert({
+        where: { paperId_reviewerId: { paperId: paper.id, reviewerId: input.reviewerId } },
+        create: {
+          paperId: paper.id,
+          reviewerId: input.reviewerId,
+          assignedById: actor.id,
+          status: AssignmentStatus.ASSIGNED,
+          conflictOverridden: input.conflictOverridden ?? false,
+          conflictReason: input.conflictReason?.trim() || null,
+          assignedAt: now,
+        },
+        update: {
+          assignedById: actor.id,
+          status: AssignmentStatus.ASSIGNED,
+          conflictOverridden: input.conflictOverridden ?? false,
+          conflictReason: input.conflictReason?.trim() || null,
+          assignedAt: now,
+        },
+      });
+      await notify(tx, {
+        userId: input.reviewerId,
+        conferenceId,
+        type: NotificationType.ASSIGNMENT,
+        title: `New Assignment: ${paper.reference}`,
+        message: `You have been assigned to review paper ${paper.reference}.`,
+        link: `/reviewer/papers/${paper.id}/summary`,
+      });
+      return saved;
+    });
+
+    await audit(
+      actor,
+      'REVIEWER_ASSIGNED',
+      context,
+      {
+        conferenceId,
+        paperId: paper.id,
+        reviewerId: input.reviewerId,
+        conflictOverridden: input.conflictOverridden ?? false,
+        description: `Assigned reviewer ${input.reviewerId} to ${paper.reference}`,
+      },
+      conferenceId
+    );
+    return toAssignmentDto(assignment);
+  };
+
+  const cancelReviewerAssignment = async (
+    actor: UserWithRoles,
+    conferenceId: string,
+    assignmentId: string,
+    context: ActionContext
+  ) => {
+    await requireConferenceChair(prisma, actor, conferenceId);
+    const existing = await prisma.assignment.findFirst({
+      where: { id: assignmentId, paper: { conferenceId } },
+    });
+    if (!existing) throw new AppError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found.');
+    const assignment = await prisma.assignment.update({
+      where: { id: existing.id },
+      data: { status: AssignmentStatus.CANCELLED },
+    });
+    await audit(
+      actor,
+      'REVIEWER_ASSIGNMENT_CANCELLED',
+      context,
+      {
+        conferenceId,
+        paperId: assignment.paperId,
+        reviewerId: assignment.reviewerId,
+        description: `Cancelled reviewer assignment for paper ${assignment.paperId}`,
+      },
+      conferenceId
+    );
+    return toAssignmentDto(assignment);
+  };
+
   const createReviewerInvitation = async (
     actor: UserWithRoles,
     conferenceId: string,
@@ -1303,6 +1440,9 @@ export const createConferenceService = ({
     listMemberships,
     grantMembershipRole,
     listUsers,
+    listConferenceAssignments,
+    createReviewerAssignment,
+    cancelReviewerAssignment,
     createReviewerInvitation,
     listMyInvitations,
     listConferenceInvitations,

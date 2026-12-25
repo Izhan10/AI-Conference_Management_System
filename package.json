@@ -26,10 +26,12 @@
     "db:deploy": "npm run db:deploy -w @aicms/server",
     "db:status": "npm run db:status -w @aicms/server",
     "download:model": "node scripts/download-model.mjs",
+    "build:neon": "node scripts/build-neon-function.mjs",
     "verify:frontend": "node scripts/verify-frontend-build.mjs",
     "verify": "npm run typecheck && npm run test && npm run build && npm run verify:frontend",
     "start:api": "npm run start -w @aicms/server",
-    "admin:bootstrap": "npm run admin:bootstrap -w @aicms/server"
+    "admin:bootstrap": "npm run admin:bootstrap -w @aicms/server",
+    "dev:seed-users": "npm run dev:seed-users -w @aicms/server"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

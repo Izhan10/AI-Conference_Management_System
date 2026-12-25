@@ -9,7 +9,8 @@ export const RegisterPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   // Opened from a co-author invitation e-mail: ?email=...&coauthor=...
   const invitedEmail = searchParams.get('email') || '';
-  const isCoAuthorInvite = Boolean(searchParams.get('coauthor'));
+  const coAuthorToken = searchParams.get('coauthor');
+  const isCoAuthorInvite = Boolean(coAuthorToken);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState(invitedEmail);
@@ -48,6 +49,8 @@ export const RegisterPage: React.FC = () => {
         setError(result.error || 'Unable to create your account.');
         return;
       }
+      // Registration never signs the user in: the account stays unverified
+      // until the e-mail link is opened.
       setSubmitted(true);
     } finally {
       setIsSubmitting(false);
@@ -69,9 +72,18 @@ export const RegisterPage: React.FC = () => {
             in that e-mail to activate your account. The link expires in 24 hours.
           </p>
           <div className="space-y-2 pt-2">
+            {coAuthorToken && (
+              <button
+                type="button"
+                className="btn w"
+                onClick={() => navigate(`/invite/co-author/${encodeURIComponent(coAuthorToken)}`)}
+              >
+                Return to co-author invitation after verification
+              </button>
+            )}
             <button
               type="button"
-              className="btn w"
+              className="btn o w"
               onClick={() => navigate('/verify-email')}
             >
               Verification help
@@ -124,6 +136,7 @@ export const RegisterPage: React.FC = () => {
             type="email"
             required
             value={email}
+            readOnly={isCoAuthorInvite}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="ayesha.khan@university.edu"
           />
