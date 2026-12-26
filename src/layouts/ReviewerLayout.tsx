@@ -7,6 +7,7 @@ import { DemoPanel } from '../components/demo/DemoPanel';
 import { getRoleHomeRoute } from '../utils/routes';
 import { WorkspaceGate } from '../components/layout/WorkspaceGate';
 import { RoleSwitcher, ConferenceSwitcher } from '../components/layout/WorkspaceSwitcher';
+import { CreateConferenceButton } from '../components/layout/CreateConferenceButton';
 
 export const ReviewerLayout: React.FC = () => {
   const {
@@ -204,37 +205,60 @@ export const ReviewerLayout: React.FC = () => {
         </nav>
       </div>
 
-      {/* Footer Info Box */}
-      {!sidebarCollapsed ? (
-        <div className="p-3 m-3 rounded-lg bg-[#f2f4f6] border border-[#E3E7EC]">
-          <div className="flex items-center gap-1.5 mb-1">
-            <span className="material-symbols-outlined text-[#0045b7] text-[18px]">verified</span>
-            <span className="text-[11px] font-semibold text-[#191c1e]">
-              {hasWorkspaceConference
-                ? `${activeConference.acronym} ${activeConference.year} Cycle`
-                : 'No active Reviewer cycle'}
-            </span>
+      {/* Footer Actions & Info Box */}
+      <div className="mt-auto">
+        <div className={sidebarCollapsed ? 'px-2 pt-3' : 'px-3 pt-3'}>
+          <CreateConferenceButton
+            className={`w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-[#0045b7] bg-[#d1dcff]/60 hover:bg-[#d1dcff] transition-colors cursor-pointer ${
+              sidebarCollapsed ? 'md:block md:w-auto md:mx-auto md:px-2 md:text-center' : ''
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <>
+                <span className="md:hidden">+ Propose New Conference</span>
+                <span className="hidden md:inline-flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                    add
+                  </span>
+                  <span className="sr-only">+ Propose New Conference</span>
+                </span>
+              </>
+            ) : (
+              '+ Propose New Conference'
+            )}
+          </CreateConferenceButton>
+        </div>
+        {!sidebarCollapsed ? (
+          <div className="p-3 m-3 rounded-lg bg-[#f2f4f6] border border-[#E3E7EC]">
+            <div className="flex items-center gap-1.5 mb-1">
+              <span className="material-symbols-outlined text-[#0045b7] text-[18px]">verified</span>
+              <span className="text-[11px] font-semibold text-[#191c1e]">
+                {hasWorkspaceConference
+                  ? `${activeConference.acronym} ${activeConference.year} Cycle`
+                  : 'No active Reviewer cycle'}
+              </span>
+            </div>
+            <p className="text-[12px] text-[#484f59] leading-tight">
+              {!hasWorkspaceConference
+                ? 'Accept an invitation to join a conference committee.'
+                : daysLeft >= 0
+                ? `Review phase closes in ${daysLeft} day${daysLeft === 1 ? '' : 's'}.`
+                : `Review deadline passed (${Math.abs(daysLeft)}d ago).`}
+            </p>
           </div>
-          <p className="text-[12px] text-[#484f59] leading-tight">
-            {!hasWorkspaceConference
-              ? 'Accept an invitation to join a conference committee.'
-              : daysLeft >= 0
-              ? `Review phase closes in ${daysLeft} day${daysLeft === 1 ? '' : 's'}.`
-              : `Review deadline passed (${Math.abs(daysLeft)}d ago).`}
-          </p>
-        </div>
-      ) : (
-        <div
-          className="p-2 mb-3 flex justify-center text-[#0045b7]"
-          title={
-            hasWorkspaceConference
-              ? `${activeConference.acronym} ${activeConference.year} Cycle`
-              : 'No active Reviewer cycle'
-          }
-        >
-          <span className="material-symbols-outlined text-[20px]">verified</span>
-        </div>
-      )}
+        ) : (
+          <div
+            className="p-2 mb-3 flex justify-center text-[#0045b7]"
+            title={
+              hasWorkspaceConference
+                ? `${activeConference.acronym} ${activeConference.year} Cycle`
+                : 'No active Reviewer cycle'
+            }
+          >
+            <span className="material-symbols-outlined text-[20px]">verified</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 
