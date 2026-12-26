@@ -6,6 +6,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { CryptoKey, JWTPayload } from 'jose';
 import { hmacBase64Url } from '../src/auth/crypto.js';
 import { generateTotpCode } from '../src/auth/totp.js';
+import { hashEmailOtp } from '../src/auth/emailOtp.js';
 import { createApp } from '../src/http/app.js';
 import { createLogger } from '../src/config/logger.js';
 import { createPrismaClient } from '../src/db/prisma.js';
@@ -196,7 +197,7 @@ describe('OAuth sign-in', () => {
     await database.prisma.user.deleteMany();
   });
 
-  it('completes Google authorization-code + PKCE sign-in with a verified ID token and persists the session', async () => {
+  it('registers Google users as unverified and only signs them in after the emailed six-digit code', async () => {
     const verifierPattern = /^[A-Za-z0-9_-]+$/;
     let nonce = '';
     const provider = createProviderFetch(async (url) => {
@@ -244,16 +245,18 @@ describe('OAuth sign-in', () => {
       { code: 'google-auth-code', state: start.state },
       start.stateCookiePair
     );
+    const verifyUrl = `${config.appUrl}/#/verify-email?email=${encodeURIComponent(
+      'new.user@gmail.test'
+    )}&sent=1`;
     expect(callback.status).toBe(302);
-    expect(callback.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
+    expect(callback.headers.location).toBe(verifyUrl);
     expect(callback.headers['cache-control']).toBe('no-store');
     expect(setCookieText(callback)).toMatch(
       /aicms_oauth_state=;.*Path=\/api\/v1\/auth\/oauth/i
     );
-    const sessionHeader = cookieHeaderNamed(callback, 'aicms_session');
-    expect(sessionHeader).toContain('HttpOnly');
-    expect(sessionHeader).toContain('SameSite=Lax');
-    expect(sessionHeader).not.toContain('Secure');
+    // No session or two-factor challenge may be issued before e-mail verification.
+    expect(cookieHeaderNamed(callback, 'aicms_session')).toBeUndefined();
+    expect(cookieHeaderNamed(callback, 'aicms_2fa')).toBeUndefined();
 
     expect(provider.calls.map((call) => call.url)).toEqual([
       googleTokenUrl,
@@ -290,7 +293,7 @@ describe('OAuth sign-in', () => {
     });
     expect(user.name).toBe('New User');
     expect(user.passwordHash).toBeNull();
-    expect(user.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(user.emailVerifiedAt).toBeNull();
     expect(user.systemRoles).toEqual([]);
     expect(
       await database.prisma.conferenceMembership.count({
@@ -304,7 +307,71 @@ describe('OAuth sign-in', () => {
       emailAtProvider: 'new.user@gmail.test',
     });
 
-    const agent = createAgent(app, config, stateFrom(callback));
+    expect(mailer.messages).toHaveLength(1);
+    const verificationMessage = mailer.lastTo('new.user@gmail.test');
+    expect(verificationMessage?.subject).toBe('Your AICMS verification code');
+    const code = extractOtpFromMessage(verificationMessage?.text ?? '');
+    expect(code).toMatch(/^\d{6}$/);
+    const storedToken = await database.prisma.emailVerificationToken.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    expect(storedToken.codeHash).toBe(hashEmailOtp(config.authSecret, user.id, code));
+    expect(storedToken.codeHash).not.toBe(code);
+    expect(storedToken.consumedAt).toBeNull();
+
+    const registrationAudits = await database.prisma.auditLog.findMany({
+      where: { actorId: user.id },
+    });
+    const registrationActions = registrationAudits.map((entry) => entry.action);
+    expect(registrationActions).toContain('OAUTH_REGISTERED');
+    expect(registrationActions).not.toContain('OAUTH_SESSION_ISSUED');
+    const registrationAuditText = JSON.stringify(registrationAudits);
+    expect(registrationAuditText).not.toContain('provider-access-token');
+    expect(registrationAuditText).not.toContain(verifier);
+    expect(registrationAuditText).not.toContain('google-client-secret');
+
+    // Clicking Google again before verification stays signed out and respects
+    // the 60-second resend cooldown instead of sending another code.
+    const retryStart = await startOAuth(app, 'google');
+    nonce = retryStart.nonce;
+    const retry = await oauthCallback(
+      app,
+      'google',
+      { code: 'google-retry-code', state: retryStart.state },
+      retryStart.stateCookiePair
+    );
+    expect(retry.status).toBe(302);
+    expect(retry.headers.location).toBe(verifyUrl);
+    expect(cookieHeaderNamed(retry, 'aicms_session')).toBeUndefined();
+    expect(mailer.messages).toHaveLength(1);
+    const stillUnverified = await database.prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+    });
+    expect(stillUnverified.emailVerifiedAt).toBeNull();
+
+    const verification = await request(app)
+      .post('/api/v1/auth/email/verify')
+      .send({ email: user.email, code });
+    expect(verification.status).toBe(200);
+    expect(verification.body.data.user.emailVerified).toBe(true);
+
+    // Once the code is accepted, clicking Google again completes sign-in.
+    const loginStart = await startOAuth(app, 'google');
+    nonce = loginStart.nonce;
+    const loginCallback = await oauthCallback(
+      app,
+      'google',
+      { code: 'google-login-code', state: loginStart.state },
+      loginStart.stateCookiePair
+    );
+    expect(loginCallback.status).toBe(302);
+    expect(loginCallback.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
+    const sessionHeader = cookieHeaderNamed(loginCallback, 'aicms_session');
+    expect(sessionHeader).toContain('HttpOnly');
+    expect(sessionHeader).toContain('SameSite=Lax');
+    expect(sessionHeader).not.toContain('Secure');
+
+    const agent = createAgent(app, config, stateFrom(loginCallback));
     const me = await agent.get('/api/v1/auth/me');
     expect(me.status).toBe(200);
     expect(me.body.data.user).toMatchObject({
@@ -331,7 +398,7 @@ describe('OAuth sign-in', () => {
         oauthFetch: provider.fn,
         checkDatabase: async () => {},
       });
-      const freshAgent = createAgent(freshApp, freshConfig, stateFrom(callback));
+      const freshAgent = createAgent(freshApp, freshConfig, stateFrom(loginCallback));
       const freshMe = await freshAgent.get('/api/v1/auth/me');
       expect(freshMe.status).toBe(200);
       expect(freshMe.body.data.user.email).toBe('new.user@gmail.test');
@@ -343,13 +410,21 @@ describe('OAuth sign-in', () => {
       where: { actorId: user.id },
     });
     const actions = audits.map((entry) => entry.action);
-    expect(actions).toContain('OAUTH_REGISTERED');
-    expect(actions).toContain('OAUTH_SESSION_ISSUED');
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        'OAUTH_REGISTERED',
+        'OAUTH_VERIFICATION_REQUIRED',
+        'EMAIL_VERIFIED',
+        'OAUTH_LOGIN',
+        'OAUTH_SESSION_ISSUED',
+      ])
+    );
     const auditText = JSON.stringify(audits);
     expect(auditText).not.toContain('provider-access-token');
     expect(auditText).not.toContain(verifier);
     expect(auditText).not.toContain('google-client-secret');
-    expect(mailer.messages).toHaveLength(0);
+    expect(auditText).not.toContain(code);
+    expect(mailer.messages).toHaveLength(1);
   });
 
   it('links only verified existing accounts, preserves local credentials and roles, and rejects unverified conflicts', async () => {

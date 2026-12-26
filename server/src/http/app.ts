@@ -149,7 +149,7 @@ export const createApp = ({
   if (prisma) {
     const mailer = providedMailer ?? createMailer(config);
     const authService = createAuthService({ config, prisma, logger, mailer });
-    const oauthService = createOAuthService({ config, prisma, logger, oauthFetch });
+    const oauthService = createOAuthService({ config, prisma, logger, mailer, oauthFetch });
     app.use('/api/v1/auth', createAuthRouter({ config, authService, oauthService }));
     app.use('/api/v1', attachAuth(authService, config));
 

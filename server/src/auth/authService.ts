@@ -7,7 +7,6 @@ import { AppError } from '../http/errors.js';
 import type { Mailer } from '../services/mailer.js';
 import {
   buildPasswordResetEmail,
-  buildVerificationEmail,
   PASSWORD_RESET_TTL_MINUTES,
   sendTransactionalEmail,
 } from '../services/transactionalEmail.js';
@@ -28,9 +27,12 @@ import {
   EMAIL_OTP_PATTERN,
   EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
   EMAIL_OTP_TTL_MINUTES,
-  generateEmailOtp,
   hashEmailOtp,
 } from './emailOtp.js';
+import {
+  createEmailOtpRecord,
+  createEmailVerificationService,
+} from './emailVerification.js';
 import { issueSession, type IssuedSession, type SessionContext } from './session.js';
 import {
   buildOtpAuthUri,
@@ -137,6 +139,13 @@ export const createAuthService = ({
   logger,
   mailer,
 }: AuthServiceDependencies) => {
+  const emailVerification = createEmailVerificationService({
+    config,
+    prisma,
+    logger,
+    mailer,
+  });
+
   const audit = (
     action: string,
     context: AuthRequestContext,
@@ -164,57 +173,6 @@ export const createAuthService = ({
       include: { systemRoles: true },
     });
 
-  const issueEmailOtp = async (
-    user: { id: string; email: string },
-    options: { enforceCooldown: boolean }
-  ): Promise<{ code: string; expiresAt: Date } | null> => {
-    const code = generateEmailOtp();
-    const now = new Date();
-    const data = {
-      email: user.email,
-      codeHash: hashEmailOtp(config.authSecret, user.id, code),
-      expiresAt: new Date(now.getTime() + EMAIL_OTP_TTL_MINUTES * 60 * 1000),
-      attempts: 0,
-      sentAt: now,
-      consumedAt: null,
-    };
-
-    if (!options.enforceCooldown) {
-      await prisma.emailVerificationToken.upsert({
-        where: { userId: user.id },
-        create: { userId: user.id, ...data },
-        update: data,
-      });
-      return { code, expiresAt: data.expiresAt };
-    }
-
-    const cooldownCutoff = new Date(
-      now.getTime() - EMAIL_OTP_RESEND_COOLDOWN_SECONDS * 1000
-    );
-    const updated = await prisma.emailVerificationToken.updateMany({
-      where: { userId: user.id, sentAt: { lte: cooldownCutoff } },
-      data,
-    });
-    if (updated.count > 0) return { code, expiresAt: data.expiresAt };
-
-    const existing = await prisma.emailVerificationToken.findUnique({
-      where: { userId: user.id },
-      select: { id: true },
-    });
-    if (existing) return null;
-
-    try {
-      await prisma.emailVerificationToken.create({
-        data: { userId: user.id, ...data },
-      });
-      return { code, expiresAt: data.expiresAt };
-    } catch (error) {
-      // A concurrent request won the first-issue race; keep its cooldown.
-      if (isPrismaUniqueViolation(error)) return null;
-      throw error;
-    }
-  };
-
   const register = async (input: RegisterInput, context: AuthRequestContext) => {
     const email = normalizeEmail(input.email);
     const passwordHash = await hashPassword(input.password);
@@ -236,14 +194,10 @@ export const createAuthService = ({
           },
           include: { systemRoles: true },
         });
-        verificationCode = generateEmailOtp();
+        const otp = createEmailOtpRecord(config, { id: created.id, email });
+        verificationCode = otp.code;
         await tx.emailVerificationToken.create({
-          data: {
-            userId: created.id,
-            email,
-            codeHash: hashEmailOtp(config.authSecret, created.id, verificationCode),
-            expiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MINUTES * 60 * 1000),
-          },
+          data: { userId: created.id, ...otp.data },
         });
         return created;
       });
@@ -259,18 +213,7 @@ export const createAuthService = ({
     }
 
     await audit('REGISTER', context, { actorId: user.id, actorEmail: user.email });
-    const mail = buildVerificationEmail(user.name, verificationCode);
-    await sendTransactionalEmail({
-      prisma,
-      mailer,
-      logger,
-      userId: user.id,
-      to: user.email,
-      type: EmailType.VERIFICATION,
-      templateKey: 'auth.verify_email',
-      subject: mail.subject,
-      text: mail.text,
-    });
+    await emailVerification.sendOtp(user, verificationCode);
 
     return {
       user: toAuthUser(user),
@@ -362,24 +305,13 @@ export const createAuthService = ({
       return { sent: false, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
     }
 
-    const issued = await issueEmailOtp(user, { enforceCooldown: true });
+    const issued = await emailVerification.issueOtp(user, { enforceCooldown: true });
     if (!issued) {
       return { sent: false, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
     }
 
     await audit('VERIFICATION_RESENT', context, { actorId: user.id, actorEmail: user.email });
-    const mail = buildVerificationEmail(user.name, issued.code);
-    await sendTransactionalEmail({
-      prisma,
-      mailer,
-      logger,
-      userId: user.id,
-      to: user.email,
-      type: EmailType.VERIFICATION,
-      templateKey: 'auth.verify_email',
-      subject: mail.subject,
-      text: mail.text,
-    });
+    await emailVerification.sendOtp(user, issued.code);
     return { sent: true, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
   };
 

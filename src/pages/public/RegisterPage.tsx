@@ -1,12 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { getApiInfo, getOAuthStartUrl } from '../../services/api';
 import { AlertCircle } from 'lucide-react';
 
 export const RegisterPage: React.FC = () => {
   const { registerUser } = useApp();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getApiInfo()
+      .then((info) => {
+        if (!cancelled) setGoogleEnabled((info.oauthProviders ?? []).includes('google'));
+      })
+      .catch(() => {
+        if (!cancelled) setGoogleEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // Opened from a co-author invitation e-mail: ?email=...&coauthor=...
   const invitedEmail = searchParams.get('email') || '';
   const coAuthorToken = searchParams.get('coauthor');
@@ -167,13 +183,29 @@ export const RegisterPage: React.FC = () => {
           />
 
           <p className="mut mt-2">
-            You will start with the Author role. We e-mail a one-time link to verify your address
-            before you can sign in.
+            You will start with the Author role. We e-mail a 6-digit verification code to confirm
+            your address before you can sign in.
           </p>
 
           <button type="submit" disabled={isSubmitting} className="btn w mt-2">
             {isSubmitting ? 'Creating account...' : 'Create account'}
           </button>
+
+          {googleEnabled && (
+            <>
+              <div className="sep">or</div>
+              <button
+                type="button"
+                onClick={() => window.location.assign(getOAuthStartUrl('google'))}
+                className="btn w o s"
+              >
+                Register with Google
+              </button>
+              <p className="mut text-center mt-2">
+                We will e-mail a 6-digit verification code before your Google account can sign in.
+              </p>
+            </>
+          )}
 
           <p className="mut text-center mt-4">
             Already have an account?{' '}

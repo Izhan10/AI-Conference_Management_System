@@ -513,6 +513,18 @@ export const createAuthRouter = ({
           contextOf(req)
         );
 
+        if (result.status === 'verification_required') {
+          const verificationQuery = new URLSearchParams({
+            email: result.email,
+            sent: '1',
+          });
+          res.redirect(
+            302,
+            `${config.appUrl}/#/verify-email?${verificationQuery.toString()}`
+          );
+          return;
+        }
+
         if (result.requiresTwoFactor && result.challenge) {
           const maxAge = Math.max(0, result.challenge.expiresAt.getTime() - Date.now());
           res.cookie(

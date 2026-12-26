@@ -240,8 +240,12 @@ or written to logs, audit records, or delivery metadata.
   `REQUIRE_EMAIL_VERIFICATION=true`, and configure `AUTH_SECRET` from a secret
   manager. The HMAC key is derived from `AUTH_SECRET`, so changing it
   invalidates outstanding verification codes.
-- After a provider-verified Google/Microsoft sign-in, no extra e-mail OTP is
-  required because the provider has already verified the address.
+- Standard and new Google registrations require the emailed six-digit code
+  before sign-in. Successfully validated ID tokens still prove the provider
+  account, but a new Google account remains unverified and receives no session
+  until the AICMS code is entered. Existing verified linked accounts and
+  providers that return a verified address (Microsoft) do not receive an extra
+  code.
 
 ### Google OAuth
 
@@ -285,15 +289,24 @@ or written to logs, audit records, or delivery metadata.
 
 ### OAuth account-linking rules
 
-- A provider account already linked to a local user signs in as that user.
+- A provider account already linked to a local user signs in as that user only
+  after the AICMS account is e-mail-verified. If an existing Google-linked
+  account is still unverified, the callback sends (or respects the 60-second
+  cooldown for) a six-digit code and redirects to `/#/verify-email` without
+  issuing a session, 2FA challenge, or automatic verification.
 - A new provider identity links to an existing local account with the same
   e-mail only when that local account has already verified its e-mail. An
   unverified local pre-registration is rejected and must complete local OTP
   verification first, preventing account pre-hijacking.
-- Otherwise a new verified account is created as a baseline Author with no
-  system roles, conference memberships, or automatic Reviewer/Chair/Admin
-  role. Existing local password login, user IDs, roles, memberships, and
-  invitations are preserved.
+- A new Google account is created as a baseline Author with
+  `emailVerifiedAt = null`; the Google identity and first OTP are stored
+  atomically. The code is e-mailed, and no session is issued until it is
+  entered. After verification, the user clicks **Google** again to sign in.
+  Returning verified Google users sign in normally.
+- Other newly created OAuth accounts are verified from the provider's verified
+  e-mail claim and become baseline Authors with no system roles, conference
+  memberships, or automatic Reviewer/Chair/Admin role. Existing local password
+  login, user IDs, roles, memberships, and invitations are preserved.
 - Accounts with TOTP two-factor enabled must still complete the 2FA challenge
   after the OAuth redirect.
 
@@ -332,9 +345,12 @@ or written to logs, audit records, or delivery metadata.
   tokens are never stored. Google requires `email_verified: true`; Microsoft
   requires `verified_primary_email` or `email` with `xms_edov: true` and never
   trusts `preferred_username`. Existing accounts link only when already
-  e-mail-verified; new OAuth users are created as verified baseline Authors
-  with no system roles or memberships. Accounts with 2FA enabled must still
-  pass a 2FA challenge after the provider redirect.
+  e-mail-verified. New Google accounts are created unverified, receive a
+  six-digit e-mail code, and cannot sign in or start 2FA until the code is
+  accepted; pre-existing unverified Google identities are never auto-verified.
+  Other new OAuth users are created as verified baseline Authors with no system
+  roles or memberships. Accounts with 2FA enabled must still pass a 2FA
+  challenge after a completed provider sign-in.
 - **Rate limits and audit:** per-route limits on authentication endpoints
   return `429 RATE_LIMITED`, and security events (registration, verification,
   login success/failure, 2FA changes, password changes, session revocations,
@@ -405,7 +421,7 @@ Verified on 2026-12-21:
   `/auth/me`, CSRF rejection/acceptance on profile update, session listing and
   logout, followed by cleanup of the test account and message.
 
-OAuth and six-digit OTP verification update verified on 2026-12-25:
+OAuth and six-digit OTP verification update verified on 2026-12-26:
 
 - `npm run verify` passes: frontend + backend typechecks, backend tests, build
   and frontend marker scan.
@@ -413,6 +429,10 @@ OAuth and six-digit OTP verification update verified on 2026-12-25:
   against a mocked provider JWKS and cover state/nonce failures, issuer,
   audience, expiry and signature rejection, Google/Microsoft verified e-mail
   rules, tenant matching, safe account linking, 2FA and session persistence.
+- Google registration tests confirm the new account remains unverified and
+  signed out, receives one six-digit e-mail code, stays blocked on retry during
+  the resend cooldown, gets verified by the code, and signs in only on the next
+  Google redirect. Existing verified-account linking and 2FA tests still pass.
 - Tests use the local PGlite engine only; real provider credentials and SMTP
   were not exercised by the automated suite.
 

@@ -10,10 +10,20 @@ import type { AppConfig, OAuthProviderConfig } from '../config/env.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { OAuthProvider } from '../generated/prisma/enums.js';
 import { AppError } from '../http/errors.js';
+import type { Mailer } from '../services/mailer.js';
 import { hashIpAddress, sanitizeUserAgent, writeAuditLog } from './audit.js';
 import { constantTimeEqual, generateOpaqueToken, hmacBase64Url, sha256Hex } from './crypto.js';
+import {
+  createEmailOtpRecord,
+  createEmailVerificationService,
+} from './emailVerification.js';
 import { issueSession, type IssuedSession } from './session.js';
-import { toAuthUser, type AuthRequestContext, type AuthUserDto } from './authService.js';
+import {
+  toAuthUser,
+  type AuthRequestContext,
+  type AuthUserDto,
+  type UserWithRoles,
+} from './authService.js';
 
 export type OAuthProviderName = 'google' | 'microsoft';
 
@@ -42,6 +52,19 @@ interface OAuthProfile {
   name: string;
 }
 
+export type OAuthCompleteResult =
+  | {
+      status: 'verification_required';
+      email: string;
+    }
+  | {
+      status: 'authenticated';
+      requiresTwoFactor: boolean;
+      user: AuthUserDto;
+      session?: IssuedSession;
+      challenge?: { rawToken: string; expiresAt: Date };
+    };
+
 export class OAuthProviderError extends Error {
   readonly code: string;
 
@@ -56,6 +79,7 @@ export interface OAuthServiceDependencies {
   config: AppConfig;
   prisma: PrismaClient;
   logger: Logger;
+  mailer: Mailer;
   oauthFetch?: typeof fetch;
 }
 
@@ -81,8 +105,16 @@ export const createOAuthService = ({
   config,
   prisma,
   logger,
+  mailer,
   oauthFetch = globalThis.fetch,
 }: OAuthServiceDependencies) => {
+  const emailVerification = createEmailVerificationService({
+    config,
+    prisma,
+    logger,
+    mailer,
+  });
+
   const getConfig = (provider: OAuthProviderName): OAuthProviderConfig => {
     const providerConfig = provider === 'google' ? config.oauth.google : config.oauth.microsoft;
     if (!providerConfig) {
@@ -413,9 +445,8 @@ export const createOAuthService = ({
     context: AuthRequestContext
   ) => {
     const prismaProvider = providerToPrisma(provider);
-    const linkIdentity = async (userId: string, currentEmailVerifiedAt: Date | null) => {
-      const now = new Date();
-      return prisma.$transaction(async (tx) => {
+    const linkIdentity = async (userId: string) =>
+      prisma.$transaction(async (tx) => {
         await tx.oAuthIdentity.create({
           data: {
             userId,
@@ -424,19 +455,11 @@ export const createOAuthService = ({
             emailAtProvider: profile.email,
           },
         });
-        if (!currentEmailVerifiedAt) {
-          return tx.user.update({
-            where: { id: userId },
-            data: { emailVerifiedAt: now },
-            include: { systemRoles: true },
-          });
-        }
         return tx.user.findUniqueOrThrow({
           where: { id: userId },
           include: { systemRoles: true },
         });
       });
-    };
 
     const existingLink = await prisma.oAuthIdentity.findUnique({
       where: {
@@ -451,18 +474,34 @@ export const createOAuthService = ({
       if (existingLink.user.deletedAt) {
         throw new OAuthProviderError('OAUTH_ACCOUNT_UNAVAILABLE');
       }
-      let user = existingLink.user;
-      if (!user.emailVerifiedAt) {
-        user = await prisma.user.update({
-          where: { id: user.id },
-          data: { emailVerifiedAt: new Date() },
-          include: { systemRoles: true },
-        });
-      }
+      const user = existingLink.user;
       await prisma.oAuthIdentity.update({
         where: { id: existingLink.id },
         data: { emailAtProvider: profile.email },
       });
+
+      // A provider identity on its own is not an AICMS login. Accounts that
+      // were created before e-mail verification completed must enter the
+      // emailed six-digit code before any session is issued.
+      if (!user.emailVerifiedAt) {
+        const issued = await emailVerification.issueOtp(user, { enforceCooldown: true });
+        if (issued) {
+          await emailVerification.sendOtp(user, issued.code);
+        }
+        await writeAuditLog(
+          { prisma, logger, authSecret: config.authSecret },
+          {
+            action: 'OAUTH_VERIFICATION_REQUIRED',
+            actorId: user.id,
+            actorEmail: user.email,
+            ipHash: hashIpAddress(config.authSecret, context.ip),
+            userAgent: sanitizeUserAgent(context.userAgent),
+            metadata: { provider, codeSent: Boolean(issued) },
+          }
+        );
+        return { status: 'verification_required' as const, user };
+      }
+
       await writeAuditLog(
         { prisma, logger, authSecret: config.authSecret },
         {
@@ -474,7 +513,7 @@ export const createOAuthService = ({
           metadata: { provider },
         }
       );
-      return { user, action: 'OAUTH_LOGIN' as const };
+      return { status: 'authenticated' as const, user };
     }
 
     const existingUser = await prisma.user.findFirst({
@@ -489,7 +528,7 @@ export const createOAuthService = ({
         throw new OAuthProviderError('OAUTH_EMAIL_CONFLICT');
       }
       try {
-        const linked = await linkIdentity(existingUser.id, existingUser.emailVerifiedAt);
+        const linked = await linkIdentity(existingUser.id);
         await writeAuditLog(
           { prisma, logger, authSecret: config.authSecret },
           {
@@ -501,7 +540,7 @@ export const createOAuthService = ({
             metadata: { provider },
           }
         );
-        return { user: linked, action: 'OAUTH_LINKED' as const };
+        return { status: 'authenticated' as const, user: linked };
       } catch (error) {
         if (isUniqueViolation(error)) {
           throw new OAuthProviderError('OAUTH_CONFLICT');
@@ -511,12 +550,17 @@ export const createOAuthService = ({
     }
 
     try {
+      const requiresEmailVerification = provider === 'google';
+      let verificationCode = '';
       const created = await prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
           data: {
             email: profile.email,
             name: profile.name,
-            emailVerifiedAt: new Date(),
+            // Google registration follows the same e-mail OTP gate as local
+            // registration. The OTP is stored in the same transaction so the
+            // account and its verification challenge are created atomically.
+            emailVerifiedAt: requiresEmailVerification ? null : new Date(),
             passwordHash: null,
           },
           include: { systemRoles: true },
@@ -529,6 +573,13 @@ export const createOAuthService = ({
             emailAtProvider: profile.email,
           },
         });
+        if (requiresEmailVerification) {
+          const otp = createEmailOtpRecord(config, { id: user.id, email: user.email });
+          verificationCode = otp.code;
+          await tx.emailVerificationToken.create({
+            data: { userId: user.id, ...otp.data },
+          });
+        }
         return user;
       });
       await writeAuditLog(
@@ -539,10 +590,14 @@ export const createOAuthService = ({
           actorEmail: created.email,
           ipHash: hashIpAddress(config.authSecret, context.ip),
           userAgent: sanitizeUserAgent(context.userAgent),
-          metadata: { provider },
+          metadata: { provider, verificationRequired: requiresEmailVerification },
         }
       );
-      return { user: created, action: 'OAUTH_REGISTERED' as const };
+      if (requiresEmailVerification) {
+        await emailVerification.sendOtp(created, verificationCode);
+        return { status: 'verification_required' as const, user: created };
+      }
+      return { status: 'authenticated' as const, user: created };
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new OAuthProviderError('OAUTH_CONFLICT');
@@ -555,12 +610,7 @@ export const createOAuthService = ({
     provider: OAuthProviderName,
     params: { code?: string; state?: string; error?: string; stateCookie?: string },
     context: AuthRequestContext
-  ): Promise<{
-    requiresTwoFactor: boolean;
-    user: AuthUserDto;
-    session?: IssuedSession;
-    challenge?: { rawToken: string; expiresAt: Date };
-  }> => {
+  ): Promise<OAuthCompleteResult> => {
     const providerConfig = getConfig(provider);
     if (params.error) {
       throw new AppError(400, 'OAUTH_DENIED', 'Sign-in was cancelled or denied by the provider.');
@@ -572,7 +622,11 @@ export const createOAuthService = ({
     const { idToken } = await exchangeCode(provider, providerConfig, params.code, state.v);
     const claims = await verifyIdToken(provider, providerConfig, idToken, state.n);
     const profile = profileFromClaims(provider, claims);
-    const { user } = await resolveUser(provider, profile, context);
+    const resolved = await resolveUser(provider, profile, context);
+    if (resolved.status === 'verification_required') {
+      return { status: 'verification_required', email: resolved.user.email };
+    }
+    const { user } = resolved;
 
     if (user.twoFactorEnabled) {
       const credential = await prisma.twoFactorCredential.findUnique({
@@ -605,6 +659,7 @@ export const createOAuthService = ({
           }
         );
         return {
+          status: 'authenticated',
           requiresTwoFactor: true,
           user: toAuthUser(user),
           challenge: { rawToken: rawChallenge, expiresAt },
@@ -624,7 +679,12 @@ export const createOAuthService = ({
         metadata: { provider },
       }
     );
-    return { requiresTwoFactor: false, user: toAuthUser(user), session };
+    return {
+      status: 'authenticated',
+      requiresTwoFactor: false,
+      user: toAuthUser(user),
+      session,
+    };
   };
 
   return { begin, complete };
