@@ -40,6 +40,15 @@ export default defineConfig({
         LOG_LEVEL: "info",
         AUTH_SECRET: { value: process.env.AUTH_SECRET, required: true },
         TWO_FACTOR_ENCRYPTION_KEY: { value: process.env.TWO_FACTOR_ENCRYPTION_KEY, required: true },
+        // Optional OAuth providers; unset variables leave the provider disabled.
+        OAUTH_GOOGLE_CLIENT_ID: {
+          value: process.env.OAUTH_GOOGLE_CLIENT_ID,
+          required: false,
+        },
+        OAUTH_GOOGLE_CLIENT_SECRET: {
+          value: process.env.OAUTH_GOOGLE_CLIENT_SECRET,
+          required: false,
+        },
       },
     },
   },
