@@ -86,7 +86,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 In development the server uses `MAIL_TRANSPORT=file` by default and writes
 e-mail messages to `server/.mail-outbox/` (git-ignored). Those files contain
-real verification and password-reset links; never commit or share them.
+real verification codes and password-reset links; never commit or share them.
 Production requires `MAIL_TRANSPORT=smtp` with `SMTP_URL`.
 
 For production, set environment variables through the hosting platform instead
@@ -102,7 +102,9 @@ of a file. `NODE_ENV=production` requires:
   hops (`true` is rejected)
 
 OAuth is optional. Configure `OAUTH_GOOGLE_*` and/or `OAUTH_MICROSOFT_*` in
-`server/.env` to enable provider buttons. Register the callback URLs
+`server/.env` to enable provider buttons; see
+[OAuth and e-mail verification setup](#oauth-and-e-mail-verification-setup).
+Register the callback URLs
 `<API_PUBLIC_URL>/api/v1/auth/oauth/google/callback` and
 `<API_PUBLIC_URL>/api/v1/auth/oauth/microsoft/callback` with the providers.
 Without credentials the buttons are hidden.
@@ -159,11 +161,11 @@ npm run dev:web   # frontend only
 npm run dev:api   # backend only
 ```
 
-Open `http://localhost:3000`, register with a real e-mail address, then open
-the verification link written to `server/.mail-outbox/` (or the e-mail
-provider when SMTP is configured). After signing in, the account starts as an
-Author. The prototype demo personas in `src/data/seed.ts` are not login
-accounts and cannot sign in.
+Open `http://localhost:3000`, register with a real e-mail address, then read
+the six-digit verification code written to `server/.mail-outbox/` (or delivered
+to the inbox when SMTP is configured) and enter it on the verification page.
+After signing in, the account starts as an Author. The prototype demo personas
+in `src/data/seed.ts` are not login accounts and cannot sign in.
 
 Check the backend directly:
 
@@ -193,7 +195,7 @@ need file watching disabled. Backend settings belong in `server/.env`.
 | `PORT` | `4000` | API listening port (1-65535). |
 | `DATABASE_URL` | required | PostgreSQL connection URL (`postgresql://...`). Never logged or returned in errors. |
 | `APP_ORIGIN` | `http://localhost:3000` outside production | Comma-separated browser origins allowed by credentialed CORS. Required and HTTPS-only in production. |
-| `APP_URL` | first `APP_ORIGIN` | Public frontend URL used in verification/reset links and OAuth redirects. HTTPS in production. |
+| `APP_URL` | first `APP_ORIGIN` | Public frontend URL used in password-reset links and OAuth/frontend redirects. Verification e-mails use a six-digit code, not a link. HTTPS in production. |
 | `API_PUBLIC_URL` | `http://localhost:PORT` outside production | Public API base URL used to derive OAuth callback URLs when `OAUTH_*_REDIRECT_URI` is omitted. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `TRUST_PROXY` | `false` | `false` or number of trusted proxy hops (for example `1`). `true` is rejected. |
@@ -202,11 +204,12 @@ need file watching disabled. Backend settings belong in `server/.env`.
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Baseline API rate-limit window in milliseconds. |
 | `RATE_LIMIT_MAX` | `300` | Maximum baseline requests per window per client IP. |
 | `JSON_BODY_LIMIT` | `1mb` | JSON request body limit, for example `256kb` or `1mb`. |
-| `AUTH_SECRET` | required in production | At least 32 characters. Signs CSRF tokens, e-mail/recovery-code hashes and OAuth state. |
+| `AUTH_SECRET` | required in production | At least 32 characters. Signs CSRF tokens, e-mail/recovery-code hashes, six-digit verification-code HMACs and OAuth state. |
+| `REQUIRE_EMAIL_VERIFICATION` | `true` | New accounts must verify with the six-digit e-mail code before login. Production rejects `false`. |
 | `TWO_FACTOR_ENCRYPTION_KEY` | required in production | Exactly 32 bytes (hex or base64url). AES-256-GCM key for TOTP secrets at rest. |
 | `SESSION_TTL_HOURS` | `336` | Session lifetime in hours (14 days). |
 | `SESSION_COOKIE_NAME` | `aicms_session` | Session cookie name; use a `__Host-` prefix in HTTPS production. |
-| `MAIL_TRANSPORT` | `file` outside production | `file` (dev outbox files), `smtp` or `disabled`. Production requires `smtp`. |
+| `MAIL_TRANSPORT` | `file` outside production | `file` (dev outbox files), `smtp` or `disabled`. Production requires `smtp`. File mail contains verification codes and reset tokens. |
 | `MAIL_OUTBOX_DIR` | `./.mail-outbox` | Directory for the development file mail transport. |
 | `MAIL_FROM` | `AICMS <no-reply@aicms.local>` | Sender address or `Name <address>`. |
 | `SMTP_URL` | required for `smtp` | `smtp://` or `smtps://` connection URL. Never logged. |
@@ -220,6 +223,80 @@ Invalid configuration fails startup with a message naming the invalid variable
 but without echoing secret values. Real `.env*` files are git-ignored;
 `.env.example` files contain placeholders only.
 
+## OAuth and e-mail verification setup
+
+### E-mail verification (six-digit OTP)
+
+Standard registration sends a six-digit verification code to the registered
+address instead of a verification link. The account cannot sign in until the
+code is entered. Codes expire after 10 minutes, allow at most 5 attempts, are
+single-use, and resends are limited by a 60-second cooldown. Only a keyed
+HMAC-SHA256 hash of the code is stored; the code is never returned by the API
+or written to logs, audit records, or delivery metadata.
+
+- Development: use `MAIL_TRANSPORT=file` and read the code from the `.json`
+  message file under `server/.mail-outbox/` (or the app's demo outbox viewer).
+- Production: set `MAIL_TRANSPORT=smtp`, `SMTP_URL`, and `MAIL_FROM`, keep
+  `REQUIRE_EMAIL_VERIFICATION=true`, and configure `AUTH_SECRET` from a secret
+  manager. The HMAC key is derived from `AUTH_SECRET`, so changing it
+  invalidates outstanding verification codes.
+- After a provider-verified Google/Microsoft sign-in, no extra e-mail OTP is
+  required because the provider has already verified the address.
+
+### Google OAuth
+
+1. In Google Cloud Console, configure the OAuth consent screen and create an
+   OAuth 2.0 Client ID of type **Web application**.
+2. Add the exact authorized redirect URI:
+   `http://localhost:4000/api/v1/auth/oauth/google/callback` for local
+   development or `<API_PUBLIC_URL>/api/v1/auth/oauth/google/callback` over
+   HTTPS in production.
+3. Set `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET` in
+   `server/.env` (or the hosting secret store). Optionally set
+   `OAUTH_GOOGLE_REDIRECT_URI`; it must exactly match the Google console URI.
+4. AICMS requests only `openid email profile`, verifies the signed ID token
+   against Google's JWKS with issuer, audience, expiry, and nonce checks, and
+   accepts the account only when Google reports `email_verified: true`.
+   Provider passwords and access tokens are never stored.
+
+### Microsoft Entra ID OAuth
+
+1. In the Microsoft Entra admin center, open **App registrations** and register
+   (or select) the application. Add a **Web** redirect URI matching
+   `http://localhost:4000/api/v1/auth/oauth/microsoft/callback` locally or
+   `<API_PUBLIC_URL>/api/v1/auth/oauth/microsoft/callback` over HTTPS in
+   production.
+2. Create a client secret under **Certificates & secrets** and set
+   `OAUTH_MICROSOFT_CLIENT_ID`, `OAUTH_MICROSOFT_CLIENT_SECRET`, and
+   `OAUTH_MICROSOFT_REDIRECT_URI` if it is not derived from
+   `API_PUBLIC_URL`.
+3. Set `OAUTH_MICROSOFT_TENANT_ID` to the tenant UUID/domain for single-tenant
+   sign-in, or `common`/`organizations` for multi-tenant sign-in. Domain values
+   are resolved through Microsoft's OpenID metadata; the ID token issuer and
+   `tid` must match the configured tenant.
+4. Under **Token configuration**, ensure ID tokens include a provider-verified
+   e-mail claim: either `verified_primary_email`, or the optional `email` claim
+   together with `xms_edov: true` (Microsoft emits these when verified).
+   AICMS never treats `preferred_username` as a verified e-mail, and rejects
+   Microsoft sign-in when no verified e-mail claim is present.
+5. AICMS requests only `openid email profile` (no `User.Read`/Graph userinfo
+   call) and validates the ID token signature via Microsoft JWKS, issuer,
+   audience, expiry, nonce, and tenant claims.
+
+### OAuth account-linking rules
+
+- A provider account already linked to a local user signs in as that user.
+- A new provider identity links to an existing local account with the same
+  e-mail only when that local account has already verified its e-mail. An
+  unverified local pre-registration is rejected and must complete local OTP
+  verification first, preventing account pre-hijacking.
+- Otherwise a new verified account is created as a baseline Author with no
+  system roles, conference memberships, or automatic Reviewer/Chair/Admin
+  role. Existing local password login, user IDs, roles, memberships, and
+  invitations are preserved.
+- Accounts with TOTP two-factor enabled must still complete the 2FA challenge
+  after the OAuth redirect.
+
 ## Authentication and security behavior
 
 - **Passwords:** hashed with Argon2id (minimum 8, maximum 128 characters).
@@ -231,9 +308,16 @@ but without echoing secret values. Real `.env*` files are git-ignored;
 - **CSRF:** state-changing authenticated requests require both the
   non-`HttpOnly` CSRF cookie and a matching `X-CSRF-Token` header. The token is
   an HMAC of the raw session token and is checked in constant time.
-- **E-mail verification and password reset:** generic responses avoid account
-  enumeration. Tokens are random, stored only as SHA-256 hashes, single-use,
-  and expire after 24 hours (verification) or 30 minutes (reset).
+- **E-mail verification (OTP):** registration sends a single-use six-digit code
+  that expires after 10 minutes, allows up to 5 attempts, and is rate-limited
+  to one resend per 60 seconds. Codes are stored only as keyed HMAC-SHA256
+  hashes derived from `AUTH_SECRET`; they are never included in API responses,
+  URLs, frontend state, logs, audit entries or delivery metadata. Responses
+  and resends are generic to avoid account enumeration. Unverified accounts
+  cannot sign in even if `REQUIRE_EMAIL_VERIFICATION` is disabled.
+- **Password reset:** generic responses avoid account enumeration. Reset
+  tokens are random, stored only as SHA-256 hashes, single-use, and expire
+  after 30 minutes.
 - **Two-factor authentication:** real RFC 6238 TOTP (SHA-1, 6 digits, 30s
   period, +/-1 step window) with the secret encrypted at rest using
   AES-256-GCM; replay of the same time step is rejected. Enrollment returns
@@ -241,11 +325,16 @@ but without echoing secret values. Real `.env*` files are git-ignored;
   Sign-in with 2FA enabled uses a 10-minute, single-use, attempt-limited
   challenge cookie. Accounts with 2FA enabled fail closed if their TOTP
   credential is missing.
-- **OAuth:** authorization-code flow with PKCE (S256) for Google and Microsoft.
-  State is HMAC-signed, expiry-bound and single-use. Existing accounts link
-  only when the provider reports a verified e-mail; new OAuth users are created
-  with a verified e-mail. Accounts with 2FA enabled must still pass a 2FA
-  challenge after the provider redirect.
+- **OAuth:** authorization-code flow with PKCE (S256) and an OpenID Connect
+  nonce for Google and Microsoft. State is HMAC-signed, expiry-bound and
+  single-use. ID tokens are verified against provider JWKS with signature,
+  issuer, audience, expiry and nonce checks; provider passwords and access
+  tokens are never stored. Google requires `email_verified: true`; Microsoft
+  requires `verified_primary_email` or `email` with `xms_edov: true` and never
+  trusts `preferred_username`. Existing accounts link only when already
+  e-mail-verified; new OAuth users are created as verified baseline Authors
+  with no system roles or memberships. Accounts with 2FA enabled must still
+  pass a 2FA challenge after the provider redirect.
 - **Rate limits and audit:** per-route limits on authentication endpoints
   return `429 RATE_LIMITED`, and security events (registration, verification,
   login success/failure, 2FA changes, password changes, session revocations,
@@ -315,6 +404,17 @@ Verified on 2026-12-21:
   unverified login, e-mail verification via the dev file transport, login,
   `/auth/me`, CSRF rejection/acceptance on profile update, session listing and
   logout, followed by cleanup of the test account and message.
+
+OAuth and six-digit OTP verification update verified on 2026-12-25:
+
+- `npm run verify` passes: frontend + backend typechecks, backend tests, build
+  and frontend marker scan.
+- Backend tests: 11 files, 103 tests passing. OAuth tests sign RS256 ID tokens
+  against a mocked provider JWKS and cover state/nonce failures, issuer,
+  audience, expiry and signature rejection, Google/Microsoft verified e-mail
+  rules, tenant matching, safe account linking, 2FA and session persistence.
+- Tests use the local PGlite engine only; real provider credentials and SMTP
+  were not exercised by the automated suite.
 
 Test database details:
 

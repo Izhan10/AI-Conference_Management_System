@@ -2,25 +2,55 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import type { CryptoKey, JWTPayload } from 'jose';
 import { hmacBase64Url } from '../src/auth/crypto.js';
 import { generateTotpCode } from '../src/auth/totp.js';
-import { startTestDatabase, type TestDatabase } from './helpers/database.js';
+import { createApp } from '../src/http/app.js';
+import { createLogger } from '../src/config/logger.js';
+import { createPrismaClient } from '../src/db/prisma.js';
+import { startTestDatabase, testConfig, type TestDatabase } from './helpers/database.js';
 import {
+  CaptureMailer,
   createAgent,
   createAuthTestApp,
+  extractOtpFromMessage,
   registerAndVerify,
   updateCookieJar,
   type AgentState,
 } from './helpers/auth.js';
 
 let database: TestDatabase;
+let signingKey: CryptoKey;
+let rogueKey: CryptoKey;
+let jwksBody: { keys: Array<Record<string, unknown>> };
+
+const TEST_KID = 'aicms-test-signing-key';
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+
+const googleTokenUrl = 'https://oauth2.googleapis.com/token';
+const googleJwksUrl = 'https://www.googleapis.com/oauth2/v3/certs';
+const googleEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  OAUTH_GOOGLE_CLIENT_ID: 'google-client-id',
+  OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret',
+  ...overrides,
+});
+const microsoftEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  OAUTH_MICROSOFT_CLIENT_ID: 'microsoft-client-id',
+  OAUTH_MICROSOFT_CLIENT_SECRET: 'microsoft-client-secret',
+  ...overrides,
+});
 
 interface FetchCall {
   url: string;
   init?: RequestInit;
 }
 
-type FetchHandler = (url: string, init?: RequestInit) => Response | Promise<Response>;
+type FetchHandler = (
+  url: string,
+  init?: RequestInit
+) => Response | Promise<Response>;
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -52,9 +82,13 @@ const setCookies = (response: request.Response): string[] => {
   return Array.isArray(header) ? header : [header];
 };
 
-const setCookieText = (response: request.Response): string => setCookies(response).join(';');
+const setCookieText = (response: request.Response): string =>
+  setCookies(response).join(';');
 
-const cookieHeaderNamed = (response: request.Response, name: string): string | undefined =>
+const cookieHeaderNamed = (
+  response: request.Response,
+  name: string
+): string | undefined =>
   setCookies(response).find((entry) => entry.startsWith(`${name}=`));
 
 const stateFrom = (response: request.Response): AgentState => {
@@ -64,17 +98,24 @@ const stateFrom = (response: request.Response): AgentState => {
 };
 
 const startOAuth = async (app: Express, provider: string) => {
-  const response = await request(app).get(`/api/v1/auth/oauth/${provider}`).redirects(0);
+  const response = await request(app)
+    .get(`/api/v1/auth/oauth/${provider}`)
+    .redirects(0);
   expect(response.status).toBe(302);
   const location = new URL(response.headers.location as string);
   const state = location.searchParams.get('state');
+  const nonce = location.searchParams.get('nonce');
   if (!state) throw new Error('OAuth redirect did not include a state parameter.');
+  if (!nonce) throw new Error('OAuth redirect did not include a nonce parameter.');
   const stateCookieHeader = cookieHeaderNamed(response, 'aicms_oauth_state');
-  if (!stateCookieHeader) throw new Error('OAuth redirect did not set the state cookie.');
+  if (!stateCookieHeader) {
+    throw new Error('OAuth redirect did not set the state cookie.');
+  }
   return {
     response,
     location,
     state,
+    nonce,
     stateCookieHeader,
     stateCookiePair: stateCookieHeader.split(';')[0] ?? '',
   };
@@ -87,22 +128,62 @@ const oauthCallback = (
   stateCookiePair?: string
 ) => {
   const test = request(app)
-    .get(`/api/v1/auth/oauth/${provider}/callback?${new URLSearchParams(params).toString()}`)
+    .get(
+      `/api/v1/auth/oauth/${provider}/callback?${new URLSearchParams(params).toString()}`
+    )
     .redirects(0);
   return stateCookiePair ? test.set('Cookie', stateCookiePair) : test;
 };
 
-const googleTokenUrl = 'https://oauth2.googleapis.com/token';
-const googleUserInfoUrl = 'https://openidconnect.googleapis.com/v1/userinfo';
-const googleEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
-  OAUTH_GOOGLE_CLIENT_ID: 'google-client-id',
-  OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret',
+const signIdToken = (
+  claims: JWTPayload,
+  options: { nonce?: string; key?: CryptoKey; kid?: string } = {}
+): Promise<string> => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: JWTPayload = {
+    iat: now,
+    exp: now + 300,
+    ...(options.nonce !== undefined ? { nonce: options.nonce } : {}),
+    ...claims,
+  };
+  return new SignJWT(payload)
+    .setProtectedHeader({
+      alg: 'RS256',
+      kid: options.kid ?? TEST_KID,
+      typ: 'JWT',
+    })
+    .sign(options.key ?? signingKey);
+};
+
+const googleClaims = (overrides: JWTPayload = {}): JWTPayload => ({
+  iss: 'https://accounts.google.com',
+  aud: 'google-client-id',
+  sub: 'google-user-1',
+  email: 'new.user@gmail.test',
+  email_verified: true,
+  name: 'New User',
+  ...overrides,
+});
+
+const microsoftClaims = (overrides: JWTPayload = {}): JWTPayload => ({
+  iss: `https://login.microsoftonline.com/${TENANT_A}/v2.0`,
+  aud: 'microsoft-client-id',
+  tid: TENANT_A,
+  sub: 'microsoft-user-1',
+  name: 'Microsoft User',
   ...overrides,
 });
 
 describe('OAuth sign-in', () => {
   beforeAll(async () => {
     database = await startTestDatabase();
+    const keyPair = await generateKeyPair('RS256');
+    signingKey = keyPair.privateKey;
+    const publicJwk = await exportJWK(keyPair.publicKey);
+    jwksBody = {
+      keys: [{ ...publicJwk, kid: TEST_KID, use: 'sig', alg: 'RS256' }],
+    };
+    rogueKey = (await generateKeyPair('RS256')).privateKey;
   }, 60_000);
 
   afterAll(async () => {
@@ -115,19 +196,18 @@ describe('OAuth sign-in', () => {
     await database.prisma.user.deleteMany();
   });
 
-  it('completes Google authorization-code + PKCE sign-in and creates a verified account', async () => {
-    const provider = createProviderFetch((url) => {
+  it('completes Google authorization-code + PKCE sign-in with a verified ID token and persists the session', async () => {
+    const verifierPattern = /^[A-Za-z0-9_-]+$/;
+    let nonce = '';
+    const provider = createProviderFetch(async (url) => {
       if (url === googleTokenUrl) {
-        return jsonResponse({ access_token: 'provider-access-token', token_type: 'Bearer' });
-      }
-      if (url === googleUserInfoUrl) {
         return jsonResponse({
-          sub: 'google-user-1',
-          email: 'New.User@Gmail.Test',
-          email_verified: true,
-          name: 'New User',
+          access_token: 'provider-access-token',
+          token_type: 'Bearer',
+          id_token: await signIdToken(googleClaims(), { nonce }),
         });
       }
+      if (url === googleJwksUrl) return jsonResponse(jwksBody);
       return jsonResponse({ error: 'unexpected_url' }, 500);
     });
     const { app, config, mailer } = createAuthTestApp(database, {
@@ -146,6 +226,8 @@ describe('OAuth sign-in', () => {
     expect(start.location.searchParams.get('scope')).toBe('openid email profile');
     expect(start.location.searchParams.get('prompt')).toBe('select_account');
     expect(start.location.searchParams.get('state')).toBe(start.state);
+    expect(start.location.searchParams.get('nonce')).toBe(start.nonce);
+    expect(start.nonce.length).toBeGreaterThanOrEqual(20);
     expect(start.location.searchParams.get('code_challenge_method')).toBe('S256');
     const challenge = start.location.searchParams.get('code_challenge') ?? '';
     expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -155,6 +237,7 @@ describe('OAuth sign-in', () => {
     expect(start.stateCookieHeader).toContain('Path=/api/v1/auth/oauth');
     expect(cookieHeaderNamed(start.response, 'aicms_session')).toBeUndefined();
 
+    nonce = start.nonce;
     const callback = await oauthCallback(
       app,
       'google',
@@ -172,13 +255,16 @@ describe('OAuth sign-in', () => {
     expect(sessionHeader).toContain('SameSite=Lax');
     expect(sessionHeader).not.toContain('Secure');
 
-    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((call) => call.url)).toEqual([
+      googleTokenUrl,
+      googleJwksUrl,
+    ]);
     const tokenCall = provider.calls[0];
     expect(tokenCall?.url).toBe(googleTokenUrl);
     expect(tokenCall?.init?.method).toBe('POST');
-    expect(new Headers(tokenCall?.init?.headers).get('content-type')).toContain(
-      'application/x-www-form-urlencoded'
-    );
+    expect(
+      new Headers(tokenCall?.init?.headers).get('content-type')
+    ).toContain('application/x-www-form-urlencoded');
     const tokenBody = new URLSearchParams(String(tokenCall?.init?.body ?? ''));
     expect(tokenBody.get('grant_type')).toBe('authorization_code');
     expect(tokenBody.get('code')).toBe('google-auth-code');
@@ -189,21 +275,28 @@ describe('OAuth sign-in', () => {
     );
     const verifier = tokenBody.get('code_verifier') ?? '';
     expect(verifier.length).toBeGreaterThanOrEqual(43);
-    expect(createHash('sha256').update(verifier).digest('base64url')).toBe(challenge);
-
-    const userInfoCall = provider.calls[1];
-    expect(userInfoCall?.url).toBe(googleUserInfoUrl);
-    expect(new Headers(userInfoCall?.init?.headers).get('authorization')).toBe(
-      'Bearer provider-access-token'
+    expect(verifier).toMatch(verifierPattern);
+    expect(createHash('sha256').update(verifier).digest('base64url')).toBe(
+      challenge
     );
+
+    const jwksCall = provider.calls[1];
+    expect(jwksCall?.url).toBe(googleJwksUrl);
+    expect(jwksCall?.init?.method).toBe('GET');
 
     const user = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'new.user@gmail.test' },
-      include: { oauthIdentities: true },
+      include: { oauthIdentities: true, systemRoles: true },
     });
     expect(user.name).toBe('New User');
     expect(user.passwordHash).toBeNull();
     expect(user.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(user.systemRoles).toEqual([]);
+    expect(
+      await database.prisma.conferenceMembership.count({
+        where: { userId: user.id },
+      })
+    ).toBe(0);
     expect(user.oauthIdentities).toHaveLength(1);
     expect(user.oauthIdentities[0]).toMatchObject({
       provider: 'GOOGLE',
@@ -218,9 +311,37 @@ describe('OAuth sign-in', () => {
       email: 'new.user@gmail.test',
       emailVerified: true,
       name: 'New User',
+      systemRoles: [],
     });
 
-    const audits = await database.prisma.auditLog.findMany({ where: { actorId: user.id } });
+    // The session is a database-backed record, not in-memory app state: a
+    // fresh app instance and Prisma client accept the same session cookie.
+    const freshConfig = testConfig({
+      DATABASE_URL: database.databaseUrl,
+      ...googleEnv(),
+    });
+    const freshPrisma = createPrismaClient(database.databaseUrl);
+    await freshPrisma.$connect();
+    try {
+      const freshApp = createApp({
+        config: freshConfig,
+        logger: createLogger({ logLevel: 'silent', isProduction: false }),
+        prisma: freshPrisma,
+        mailer: new CaptureMailer(),
+        oauthFetch: provider.fn,
+        checkDatabase: async () => {},
+      });
+      const freshAgent = createAgent(freshApp, freshConfig, stateFrom(callback));
+      const freshMe = await freshAgent.get('/api/v1/auth/me');
+      expect(freshMe.status).toBe(200);
+      expect(freshMe.body.data.user.email).toBe('new.user@gmail.test');
+    } finally {
+      await freshPrisma.$disconnect();
+    }
+
+    const audits = await database.prisma.auditLog.findMany({
+      where: { actorId: user.id },
+    });
     const actions = audits.map((entry) => entry.action);
     expect(actions).toContain('OAUTH_REGISTERED');
     expect(actions).toContain('OAUTH_SESSION_ISSUED');
@@ -231,18 +352,22 @@ describe('OAuth sign-in', () => {
     expect(mailer.messages).toHaveLength(0);
   });
 
-  it('links a verified provider identity to an existing local account without duplicating users', async () => {
-    let profile: Record<string, unknown> = {
+  it('links only verified existing accounts, preserves local credentials and roles, and rejects unverified conflicts', async () => {
+    let nonce = '';
+    let profile: JWTPayload = {
       sub: 'google-existing-user',
       email: 'AYESHA@example.test',
       email_verified: true,
       name: 'Google Display Name',
     };
-    const provider = createProviderFetch((url) => {
+    const provider = createProviderFetch(async (url) => {
       if (url === googleTokenUrl) {
-        return jsonResponse({ access_token: 'linked-access-token' });
+        return jsonResponse({
+          access_token: 'linked-access-token',
+          id_token: await signIdToken(googleClaims(profile), { nonce }),
+        });
       }
-      if (url === googleUserInfoUrl) return jsonResponse(profile);
+      if (url === googleJwksUrl) return jsonResponse(jwksBody);
       return jsonResponse({}, 500);
     });
     const { app, mailer, config } = createAuthTestApp(database, {
@@ -257,8 +382,12 @@ describe('OAuth sign-in', () => {
     const original = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'ayesha@example.test' },
     });
+    await database.prisma.userSystemRole.create({
+      data: { userId: original.id, role: 'ADMIN' },
+    });
 
     const firstStart = await startOAuth(app, 'google');
+    nonce = firstStart.nonce;
     const linked = await oauthCallback(
       app,
       'google',
@@ -268,16 +397,21 @@ describe('OAuth sign-in', () => {
     expect(linked.status).toBe(302);
     expect(linked.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
 
-    expect(await database.prisma.user.count({ where: { email: 'ayesha@example.test' } })).toBe(1);
+    expect(
+      await database.prisma.user.count({ where: { email: 'ayesha@example.test' } })
+    ).toBe(1);
     const linkedUser = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'ayesha@example.test' },
-      include: { oauthIdentities: true },
+      include: { oauthIdentities: true, systemRoles: true },
     });
     expect(linkedUser.id).toBe(original.id);
     expect(linkedUser.name).toBe('Ayesha Khan');
     expect(linkedUser.passwordHash).toBe(original.passwordHash);
+    expect(linkedUser.systemRoles.map((entry) => entry.role)).toEqual(['ADMIN']);
     expect(linkedUser.oauthIdentities).toHaveLength(1);
-    expect(linkedUser.oauthIdentities[0]?.providerAccountId).toBe('google-existing-user');
+    expect(linkedUser.oauthIdentities[0]?.providerAccountId).toBe(
+      'google-existing-user'
+    );
 
     // The local password still works after linking.
     const passwordLogin = await request(app).post('/api/v1/auth/login').send({
@@ -287,7 +421,8 @@ describe('OAuth sign-in', () => {
     expect(passwordLogin.status).toBe(200);
     expect(passwordLogin.body.data.requiresTwoFactor).toBe(false);
 
-    // Returning provider identity signs in without creating another user.
+    // Returning provider identity signs in without creating another user and
+    // updates only the provider-side email snapshot.
     profile = {
       sub: 'google-existing-user',
       email: 'changed.address@gmail.test',
@@ -295,6 +430,7 @@ describe('OAuth sign-in', () => {
       name: 'Updated Name',
     };
     const secondStart = await startOAuth(app, 'google');
+    nonce = secondStart.nonce;
     const returning = await oauthCallback(
       app,
       'google',
@@ -309,6 +445,11 @@ describe('OAuth sign-in', () => {
     });
     expect(identity.userId).toBe(original.id);
     expect(identity.emailAtProvider).toBe('changed.address@gmail.test');
+    const returningUser = await database.prisma.user.findUniqueOrThrow({
+      where: { id: original.id },
+    });
+    expect(returningUser.email).toBe('ayesha@example.test');
+    expect(returningUser.name).toBe('Ayesha Khan');
     expect(
       await database.prisma.auditLog.count({
         where: { actorId: original.id, action: 'OAUTH_LOGIN' },
@@ -321,48 +462,84 @@ describe('OAuth sign-in', () => {
       expect.arrayContaining(['OAUTH_LINKED', 'OAUTH_LOGIN'])
     );
 
-    // Linking also verifies an existing local account whose e-mail was unverified.
-    await request(app).post('/api/v1/auth/register').send({
+    // An unverified local pre-registration must not be auto-linked by a later
+    // provider sign-in. Only after local OTP verification can linking succeed.
+    const registration = await request(app).post('/api/v1/auth/register').send({
       name: 'Unverified User',
       email: 'unverified@example.test',
       password: 'Another-Password-123',
+      affiliation: 'Test University',
+      country: 'Pakistan',
     });
+    expect(registration.status).toBe(201);
+    const localCode = extractOtpFromMessage(
+      mailer.lastTo('unverified@example.test')?.text ?? ''
+    );
     profile = {
       sub: 'google-new-link',
       email: 'unverified@example.test',
       email_verified: true,
       name: 'Unverified User',
     };
-    const thirdStart = await startOAuth(app, 'google');
-    const verifiedViaProvider = await oauthCallback(
+    const blockedStart = await startOAuth(app, 'google');
+    nonce = blockedStart.nonce;
+    const blocked = await oauthCallback(
       app,
       'google',
-      { code: 'verify-code', state: thirdStart.state },
-      thirdStart.stateCookiePair
+      { code: 'blocked-link-code', state: blockedStart.state },
+      blockedStart.stateCookiePair
     );
-    expect(verifiedViaProvider.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
-    const upgraded = await database.prisma.user.findUniqueOrThrow({
+    expect(blocked.status).toBe(302);
+    expect(blocked.headers.location).toBe(
+      `${config.appUrl}/#/login?oauth_error=OAUTH_FAILED`
+    );
+    expect(cookieHeaderNamed(blocked, 'aicms_session')).toBeUndefined();
+    const stillUnverified = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'unverified@example.test' },
       include: { oauthIdentities: true },
     });
-    expect(upgraded.emailVerifiedAt).toBeInstanceOf(Date);
-    expect(upgraded.oauthIdentities).toHaveLength(1);
+    expect(stillUnverified.id).not.toBe(original.id);
+    expect(stillUnverified.emailVerifiedAt).toBeNull();
+    expect(stillUnverified.oauthIdentities).toHaveLength(0);
+    expect(await database.prisma.user.count()).toBe(2);
+
+    const localVerify = await request(app)
+      .post('/api/v1/auth/email/verify')
+      .send({ email: 'unverified@example.test', code: localCode });
+    expect(localVerify.status).toBe(200);
+
+    const allowedStart = await startOAuth(app, 'google');
+    nonce = allowedStart.nonce;
+    const verifiedViaProvider = await oauthCallback(
+      app,
+      'google',
+      { code: 'verify-code', state: allowedStart.state },
+      allowedStart.stateCookiePair
+    );
+    expect(verifiedViaProvider.headers.location).toBe(
+      `${config.appUrl}/#/login?oauth=success`
+    );
+    const linkedAfterVerification = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'unverified@example.test' },
+      include: { oauthIdentities: true },
+    });
+    expect(linkedAfterVerification.id).toBe(stillUnverified.id);
+    expect(linkedAfterVerification.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(linkedAfterVerification.oauthIdentities).toHaveLength(1);
+    expect(await database.prisma.user.count()).toBe(2);
   });
 
   it('rejects missing, forged, mismatched, and expired OAuth state and provider cancellations', async () => {
-    const provider = createProviderFetch((url) => {
-      if (url === googleTokenUrl) return jsonResponse({ access_token: 'should-not-be-called' });
-      if (url === googleUserInfoUrl) {
-        return jsonResponse({ sub: 'never', email: 'never@example.test', email_verified: true });
-      }
-      return jsonResponse({}, 500);
-    });
+    const provider = createProviderFetch(() =>
+      jsonResponse({ error: 'should-not-be-called' }, 500)
+    );
     const testAuthSecret = 'oauth-state-test-secret-0123456789abcdef';
     const { app, config } = createAuthTestApp(database, {
       env: googleEnv({ AUTH_SECRET: testAuthSecret }),
       oauthFetch: provider.fn,
     });
-    const errorRedirect = (code: string) => `${config.appUrl}/#/login?oauth_error=${code}`;
+    const errorRedirect = (code: string) =>
+      `${config.appUrl}/#/login?oauth_error=${code}`;
 
     const first = await startOAuth(app, 'google');
     const second = await startOAuth(app, 'google');
@@ -422,6 +599,7 @@ describe('OAuth sign-in', () => {
         p: 'google',
         s: expiredReturnedState,
         v: 'expired-verifier',
+        n: 'expired-nonce-value-1234567890',
         e: Date.now() - 1_000,
       })
     ).toString('base64url');
@@ -465,7 +643,10 @@ describe('OAuth sign-in', () => {
     expect(unknownStart.status).toBe(404);
     expect(unknownStart.body.error.code).toBe('OAUTH_PROVIDER_UNKNOWN');
 
-    const unknownCallback = await oauthCallback(app, 'github', { code: 'x', state: 'y' });
+    const unknownCallback = await oauthCallback(app, 'github', {
+      code: 'x',
+      state: 'y',
+    });
     expect(unknownCallback.status).toBe(302);
     expect(unknownCallback.headers.location).toBe(
       `${config.appUrl}/#/login?oauth_error=OAUTH_PROVIDER_UNKNOWN`
@@ -475,7 +656,10 @@ describe('OAuth sign-in', () => {
     expect(microsoftStart.status).toBe(503);
     expect(microsoftStart.body.error.code).toBe('OAUTH_NOT_CONFIGURED');
 
-    const microsoftCallback = await oauthCallback(app, 'microsoft', { code: 'x', state: 'y' });
+    const microsoftCallback = await oauthCallback(app, 'microsoft', {
+      code: 'x',
+      state: 'y',
+    });
     expect(microsoftCallback.status).toBe(302);
     expect(microsoftCallback.headers.location).toBe(
       `${config.appUrl}/#/login?oauth_error=OAUTH_NOT_CONFIGURED`
@@ -483,107 +667,199 @@ describe('OAuth sign-in', () => {
     expect(provider.calls).toHaveLength(0);
   });
 
-  it('handles provider failures and unverified provider e-mail without creating accounts', async () => {
-    type ProviderMode =
+  it('rejects provider, JWKS, signature, issuer, audience, expiry, nonce, and Google claim failures without creating accounts', async () => {
+    type GoogleFailureMode =
       | 'token-error'
-      | 'no-token'
-      | 'userinfo-error'
+      | 'missing-id-token'
+      | 'jwks-error'
+      | 'bad-signature'
+      | 'wrong-issuer'
+      | 'wrong-audience'
+      | 'expired'
+      | 'wrong-nonce'
+      | 'missing-nonce'
       | 'unverified-email'
-      | 'missing-email';
-    const scenario: { mode: ProviderMode } = { mode: 'token-error' };
-    const provider = createProviderFetch((url) => {
-      const mode = scenario.mode;
+      | 'missing-email'
+      | 'invalid-email'
+      | 'missing-sub';
+    const scenario: { mode: GoogleFailureMode; nonce: string } = {
+      mode: 'token-error',
+      nonce: '',
+    };
+    const provider = createProviderFetch(async (url) => {
       if (url === googleTokenUrl) {
-        if (mode === 'token-error') {
-          return jsonResponse({ error: 'invalid_grant', error_description: 'Bad code secret' }, 400);
+        if (scenario.mode === 'token-error') {
+          return jsonResponse(
+            { error: 'invalid_grant', error_description: 'Bad code secret' },
+            400
+          );
         }
-        if (mode === 'no-token') return jsonResponse({ token_type: 'Bearer' });
-        return jsonResponse({ access_token: 'provider-access-token' });
-      }
-      if (url === googleUserInfoUrl) {
-        if (mode === 'userinfo-error') return jsonResponse({ error: 'server_error' }, 503);
-        if (mode === 'unverified-email') {
+        if (scenario.mode === 'missing-id-token') {
           return jsonResponse({
-            sub: 'google-unverified',
-            email: 'unverified@example.test',
-            email_verified: false,
-            name: 'Unverified',
+            access_token: 'provider-access-token',
+            token_type: 'Bearer',
           });
         }
-        if (mode === 'missing-email') {
-          return jsonResponse({ sub: 'google-no-email', email_verified: true, name: 'No Email' });
+        const claims = googleClaims();
+        let options: { nonce?: string; key?: CryptoKey } = {
+          nonce: scenario.nonce,
+        };
+        const now = Math.floor(Date.now() / 1000);
+        switch (scenario.mode) {
+          case 'bad-signature':
+            options = { ...options, key: rogueKey };
+            break;
+          case 'wrong-issuer':
+            claims.iss = 'https://accounts.google.com.evil.test';
+            break;
+          case 'wrong-audience':
+            claims.aud = 'some-other-client';
+            break;
+          case 'expired':
+            claims.exp = now - 60;
+            break;
+          case 'wrong-nonce':
+            options = { nonce: 'wrong-nonce-value-abcdefghijklmnop' };
+            break;
+          case 'missing-nonce':
+            options = {};
+            break;
+          case 'unverified-email':
+            claims.email_verified = false;
+            break;
+          case 'missing-email':
+            delete claims.email;
+            break;
+          case 'invalid-email':
+            claims.email = 'not-an-email';
+            break;
+          case 'missing-sub':
+            claims.sub = '';
+            break;
+          default:
+            break;
         }
-        return jsonResponse({ sub: 'google-failure', email: 'failure@example.test', email_verified: true });
+        return jsonResponse({
+          access_token: 'provider-access-token',
+          token_type: 'Bearer',
+          id_token: await signIdToken(claims, options),
+        });
+      }
+      if (url === googleJwksUrl) {
+        if (scenario.mode === 'jwks-error') {
+          return jsonResponse({ error: 'temporary_unavailable' }, 503);
+        }
+        return jsonResponse(jwksBody);
       }
       return jsonResponse({}, 500);
     });
-    const { app, config } = createAuthTestApp(database, {
+    const { app, config, mailer } = createAuthTestApp(database, {
       env: googleEnv({
-        OAUTH_GOOGLE_REDIRECT_URI: 'https://api.example.test/api/v1/auth/oauth/google/callback',
+        OAUTH_GOOGLE_REDIRECT_URI:
+          'https://api.example.test/api/v1/auth/oauth/google/callback',
       }),
       oauthFetch: provider.fn,
     });
     const genericError = `${config.appUrl}/#/login?oauth_error=OAUTH_FAILED`;
 
-    const modes: ProviderMode[] = [
+    const modes: GoogleFailureMode[] = [
       'token-error',
-      'no-token',
-      'userinfo-error',
+      'missing-id-token',
+      'jwks-error',
+      'bad-signature',
+      'wrong-issuer',
+      'wrong-audience',
+      'expired',
+      'wrong-nonce',
+      'missing-nonce',
       'unverified-email',
       'missing-email',
+      'invalid-email',
+      'missing-sub',
     ];
     for (const currentMode of modes) {
       scenario.mode = currentMode;
       const start = await startOAuth(app, 'google');
+      scenario.nonce = start.nonce;
       const callback = await oauthCallback(
         app,
         'google',
         { code: 'provider-code', state: start.state },
         start.stateCookiePair
       );
-      expect(callback.status).toBe(302);
-      expect(callback.headers.location).toBe(genericError);
-      expect(setCookieText(callback)).toMatch(/aicms_oauth_state=;/);
-      expect(cookieHeaderNamed(callback, 'aicms_session')).toBeUndefined();
+      expect(callback.status, currentMode).toBe(302);
+      expect(callback.headers.location, currentMode).toBe(genericError);
+      expect(setCookieText(callback), currentMode).toMatch(/aicms_oauth_state=;/);
+      expect(
+        cookieHeaderNamed(callback, 'aicms_session'),
+        currentMode
+      ).toBeUndefined();
       expect(JSON.stringify(callback.body)).not.toContain('Bad code secret');
     }
 
+    expect(
+      provider.calls.every(
+        (call) => call.url === googleTokenUrl || call.url === googleJwksUrl
+      )
+    ).toBe(true);
     expect(await database.prisma.user.count()).toBe(0);
     expect(await database.prisma.oAuthIdentity.count()).toBe(0);
-    expect(await database.prisma.auditLog.count({ where: { action: { startsWith: 'OAUTH_' } } })).toBe(0);
+    expect(
+      await database.prisma.auditLog.count({
+        where: { action: { startsWith: 'OAUTH_' } },
+      })
+    ).toBe(0);
+    expect(mailer.messages).toHaveLength(0);
   });
 
-  it('supports Microsoft OAuth with tenant-specific endpoints', async () => {
-    const tokenUrl = 'https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token';
-    const userInfoUrl = 'https://graph.microsoft.com/oidc/userinfo';
-    const provider = createProviderFetch((url) => {
-      if (url === tokenUrl) return jsonResponse({ access_token: 'microsoft-access-token' });
-      if (url === userInfoUrl) {
+  it('completes Microsoft OAuth with tenant-specific endpoints and verified_primary_email', async () => {
+    const tenantDomain = 'contoso.onmicrosoft.com';
+    const tokenUrl = `https://login.microsoftonline.com/${tenantDomain}/oauth2/v2.0/token`;
+    const jwksUrl = `https://login.microsoftonline.com/${tenantDomain}/discovery/v2.0/keys`;
+    const metadataUrl = `https://login.microsoftonline.com/${tenantDomain}/v2.0/.well-known/openid-configuration`;
+    let nonce = '';
+    const provider = createProviderFetch(async (url) => {
+      if (url === tokenUrl) {
         return jsonResponse({
-          sub: 'microsoft-user-1',
-          email: 'MS.User@Contoso.Test',
-          email_verified: true,
-          name: 'Microsoft User',
+          access_token: 'microsoft-access-token',
+          token_type: 'Bearer',
+          id_token: await signIdToken(
+            microsoftClaims({
+              verified_primary_email: 'MS.User@Contoso.Test',
+              preferred_username: 'ignored@contoso.test',
+            }),
+            { nonce }
+          ),
+        });
+      }
+      if (url === jwksUrl) return jsonResponse(jwksBody);
+      if (url === metadataUrl) {
+        return jsonResponse({
+          issuer: `https://login.microsoftonline.com/${TENANT_A}/v2.0`,
         });
       }
       return jsonResponse({}, 500);
     });
-    const { app, config } = createAuthTestApp(database, {
-      env: {
-        OAUTH_MICROSOFT_CLIENT_ID: 'microsoft-client-id',
-        OAUTH_MICROSOFT_CLIENT_SECRET: 'microsoft-client-secret',
-        OAUTH_MICROSOFT_TENANT_ID: 'contoso.onmicrosoft.com',
-      },
+    const { app, config, mailer } = createAuthTestApp(database, {
+      env: microsoftEnv({ OAUTH_MICROSOFT_TENANT_ID: tenantDomain }),
       oauthFetch: provider.fn,
     });
 
     const start = await startOAuth(app, 'microsoft');
     expect(start.location.origin).toBe('https://login.microsoftonline.com');
-    expect(start.location.pathname).toBe('/contoso.onmicrosoft.com/oauth2/v2.0/authorize');
-    expect(start.location.searchParams.get('client_id')).toBe('microsoft-client-id');
-    expect(start.location.searchParams.get('scope')).toBe('openid email profile User.Read');
+    expect(start.location.pathname).toBe(
+      `/${tenantDomain}/oauth2/v2.0/authorize`
+    );
+    expect(start.location.searchParams.get('client_id')).toBe(
+      'microsoft-client-id'
+    );
+    expect(start.location.searchParams.get('scope')).toBe('openid email profile');
+    expect(start.location.searchParams.get('scope')).not.toContain('User.Read');
     expect(start.location.searchParams.get('response_mode')).toBe('query');
+    expect(start.location.searchParams.get('nonce')).toBe(start.nonce);
+    expect(start.location.searchParams.get('state')).toBe(start.state);
 
+    nonce = start.nonce;
     const callback = await oauthCallback(
       app,
       'microsoft',
@@ -592,30 +868,217 @@ describe('OAuth sign-in', () => {
     );
     expect(callback.status).toBe(302);
     expect(callback.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
-    expect(provider.calls.map((call) => call.url)).toEqual([tokenUrl, userInfoUrl]);
+    expect(provider.calls.map((call) => call.url)).toEqual([
+      tokenUrl,
+      jwksUrl,
+      metadataUrl,
+    ]);
+    const tokenCall = provider.calls[0];
+    const tokenBody = new URLSearchParams(String(tokenCall?.init?.body ?? ''));
+    expect(tokenBody.get('grant_type')).toBe('authorization_code');
+    expect(tokenBody.get('code')).toBe('microsoft-code');
+    expect(tokenBody.get('client_id')).toBe('microsoft-client-id');
+    expect(tokenBody.get('client_secret')).toBe('microsoft-client-secret');
+    expect(tokenBody.get('redirect_uri')).toBe(
+      'http://localhost:4000/api/v1/auth/oauth/microsoft/callback'
+    );
 
     const user = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'ms.user@contoso.test' },
-      include: { oauthIdentities: true },
+      include: { oauthIdentities: true, systemRoles: true },
     });
+    expect(user.name).toBe('Microsoft User');
     expect(user.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(user.passwordHash).toBeNull();
+    expect(user.systemRoles).toEqual([]);
+    expect(user.oauthIdentities).toHaveLength(1);
     expect(user.oauthIdentities[0]).toMatchObject({
       provider: 'MICROSOFT',
       providerAccountId: 'microsoft-user-1',
+      emailAtProvider: 'ms.user@contoso.test',
     });
+    expect(
+      await database.prisma.user.count({
+        where: { email: 'ignored@contoso.test' },
+      })
+    ).toBe(0);
+    expect(mailer.messages).toHaveLength(0);
+  });
+
+  it('accepts Microsoft email only with xms_edov true and ignores preferred_username', async () => {
+    const tokenUrl = `https://login.microsoftonline.com/${TENANT_A}/oauth2/v2.0/token`;
+    const jwksUrl = `https://login.microsoftonline.com/${TENANT_A}/discovery/v2.0/keys`;
+    let nonce = '';
+    const provider = createProviderFetch(async (url) => {
+      if (url === tokenUrl) {
+        return jsonResponse({
+          access_token: 'microsoft-access-token',
+          id_token: await signIdToken(
+            microsoftClaims({
+              email: 'Edov.User@Contoso.Test',
+              xms_edov: true,
+              preferred_username: 'ignored-username@evil.test',
+            }),
+            { nonce }
+          ),
+        });
+      }
+      if (url === jwksUrl) return jsonResponse(jwksBody);
+      return jsonResponse({}, 500);
+    });
+    const { app, config } = createAuthTestApp(database, {
+      env: microsoftEnv({ OAUTH_MICROSOFT_TENANT_ID: TENANT_A }),
+      oauthFetch: provider.fn,
+    });
+
+    const start = await startOAuth(app, 'microsoft');
+    nonce = start.nonce;
+    const callback = await oauthCallback(
+      app,
+      'microsoft',
+      { code: 'microsoft-edov-code', state: start.state },
+      start.stateCookiePair
+    );
+    expect(callback.status).toBe(302);
+    expect(callback.headers.location).toBe(`${config.appUrl}/#/login?oauth=success`);
+    expect(provider.calls.map((call) => call.url)).toEqual([tokenUrl, jwksUrl]);
+
+    const user = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'edov.user@contoso.test' },
+      include: { oauthIdentities: true },
+    });
+    expect(user.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(user.oauthIdentities[0]?.providerAccountId).toBe('microsoft-user-1');
+    expect(await database.prisma.user.count()).toBe(1);
+  });
+
+  it('rejects unverified or missing Microsoft e-mail, preferred_username-only profiles, and tenant mismatches', async () => {
+    type MicrosoftFailureMode =
+      | 'email-without-edov'
+      | 'edov-false'
+      | 'edov-string'
+      | 'preferred-username-only'
+      | 'tid-issuer-mismatch'
+      | 'configured-tenant-mismatch'
+      | 'missing-tid';
+    const scenario: { mode: MicrosoftFailureMode; nonce: string } = {
+      mode: 'email-without-edov',
+      nonce: '',
+    };
+    const claimsFor = (mode: MicrosoftFailureMode): JWTPayload => {
+      switch (mode) {
+        case 'email-without-edov':
+          return microsoftClaims({
+            email: 'no-edov@contoso.test',
+            preferred_username: 'no-edov@contoso.test',
+          });
+        case 'edov-false':
+          return microsoftClaims({
+            email: 'edov-false@contoso.test',
+            xms_edov: false,
+          });
+        case 'edov-string':
+          return microsoftClaims({
+            email: 'edov-string@contoso.test',
+            xms_edov: 'true',
+          });
+        case 'preferred-username-only':
+          return microsoftClaims({
+            preferred_username: 'preferred@contoso.test',
+          });
+        case 'tid-issuer-mismatch':
+          return microsoftClaims({
+            verified_primary_email: 'tenant-mismatch@contoso.test',
+            tid: TENANT_A,
+            iss: `https://login.microsoftonline.com/${TENANT_B}/v2.0`,
+          });
+        case 'configured-tenant-mismatch':
+          return microsoftClaims({
+            verified_primary_email: 'other-tenant@contoso.test',
+            tid: TENANT_B,
+            iss: `https://login.microsoftonline.com/${TENANT_B}/v2.0`,
+          });
+        case 'missing-tid':
+          return microsoftClaims({
+            verified_primary_email: 'missing-tid@contoso.test',
+            tid: undefined,
+          });
+      }
+    };
+    const tokenUrl = `https://login.microsoftonline.com/${TENANT_A}/oauth2/v2.0/token`;
+    const jwksUrl = `https://login.microsoftonline.com/${TENANT_A}/discovery/v2.0/keys`;
+    const provider = createProviderFetch(async (url) => {
+      if (url === tokenUrl) {
+        return jsonResponse({
+          access_token: 'microsoft-access-token',
+          id_token: await signIdToken(claimsFor(scenario.mode), {
+            nonce: scenario.nonce,
+          }),
+        });
+      }
+      if (url === jwksUrl) return jsonResponse(jwksBody);
+      return jsonResponse({}, 500);
+    });
+    const { app, config, mailer } = createAuthTestApp(database, {
+      env: microsoftEnv({ OAUTH_MICROSOFT_TENANT_ID: TENANT_A }),
+      oauthFetch: provider.fn,
+    });
+    const genericError = `${config.appUrl}/#/login?oauth_error=OAUTH_FAILED`;
+
+    const modes: MicrosoftFailureMode[] = [
+      'email-without-edov',
+      'edov-false',
+      'edov-string',
+      'preferred-username-only',
+      'tid-issuer-mismatch',
+      'configured-tenant-mismatch',
+      'missing-tid',
+    ];
+    for (const currentMode of modes) {
+      scenario.mode = currentMode;
+      const start = await startOAuth(app, 'microsoft');
+      scenario.nonce = start.nonce;
+      const callback = await oauthCallback(
+        app,
+        'microsoft',
+        { code: 'microsoft-failure-code', state: start.state },
+        start.stateCookiePair
+      );
+      expect(callback.status, currentMode).toBe(302);
+      expect(callback.headers.location, currentMode).toBe(genericError);
+      expect(
+        cookieHeaderNamed(callback, 'aicms_session'),
+        currentMode
+      ).toBeUndefined();
+    }
+
+    expect(await database.prisma.user.count()).toBe(0);
+    expect(await database.prisma.oAuthIdentity.count()).toBe(0);
+    expect(
+      await database.prisma.auditLog.count({
+        where: { action: { startsWith: 'OAUTH_' } },
+      })
+    ).toBe(0);
+    expect(mailer.messages).toHaveLength(0);
   });
 
   it('requires a second factor after OAuth sign-in for accounts with two-factor enabled', async () => {
-    const provider = createProviderFetch((url) => {
-      if (url === googleTokenUrl) return jsonResponse({ access_token: 'provider-access-token' });
-      if (url === googleUserInfoUrl) {
+    let nonce = '';
+    const provider = createProviderFetch(async (url) => {
+      if (url === googleTokenUrl) {
         return jsonResponse({
-          sub: 'google-two-factor',
-          email: 'ayesha@example.test',
-          email_verified: true,
-          name: 'Ayesha Khan',
+          access_token: 'provider-access-token',
+          id_token: await signIdToken(
+            googleClaims({
+              sub: 'google-two-factor',
+              email: 'ayesha@example.test',
+              name: 'Ayesha Khan',
+            }),
+            { nonce }
+          ),
         });
       }
+      if (url === googleJwksUrl) return jsonResponse(jwksBody);
       return jsonResponse({}, 500);
     });
     const { app, config, mailer } = createAuthTestApp(database, {
@@ -643,6 +1106,7 @@ describe('OAuth sign-in', () => {
     expect((await agent.csrfPost('/api/v1/auth/logout')).status).toBe(200);
 
     const start = await startOAuth(app, 'google');
+    nonce = start.nonce;
     const callback = await oauthCallback(
       app,
       'google',
@@ -672,16 +1136,22 @@ describe('OAuth sign-in', () => {
   });
 
   it('does not allow a second provider identity for the same provider on one user', async () => {
-    const provider = createProviderFetch((url) => {
-      if (url === googleTokenUrl) return jsonResponse({ access_token: 'provider-access-token' });
-      if (url === googleUserInfoUrl) {
+    let nonce = '';
+    const provider = createProviderFetch(async (url) => {
+      if (url === googleTokenUrl) {
         return jsonResponse({
-          sub: 'google-second-id',
-          email: 'ayesha@example.test',
-          email_verified: true,
-          name: 'Ayesha Khan',
+          access_token: 'provider-access-token',
+          id_token: await signIdToken(
+            googleClaims({
+              sub: 'google-second-id',
+              email: 'ayesha@example.test',
+              name: 'Ayesha Khan',
+            }),
+            { nonce }
+          ),
         });
       }
+      if (url === googleJwksUrl) return jsonResponse(jwksBody);
       return jsonResponse({}, 500);
     });
     const { app, config, mailer } = createAuthTestApp(database, {
@@ -706,6 +1176,7 @@ describe('OAuth sign-in', () => {
     });
 
     const start = await startOAuth(app, 'google');
+    nonce = start.nonce;
     const callback = await oauthCallback(
       app,
       'google',
@@ -713,7 +1184,9 @@ describe('OAuth sign-in', () => {
       start.stateCookiePair
     );
     expect(callback.status).toBe(302);
-    expect(callback.headers.location).toBe(`${config.appUrl}/#/login?oauth_error=OAUTH_FAILED`);
+    expect(callback.headers.location).toBe(
+      `${config.appUrl}/#/login?oauth_error=OAUTH_FAILED`
+    );
     expect(cookieHeaderNamed(callback, 'aicms_session')).toBeUndefined();
     expect(await database.prisma.oAuthIdentity.count()).toBe(1);
   });

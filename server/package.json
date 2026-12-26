@@ -29,6 +29,7 @@
     "express-rate-limit": "^8.7.6",
     "fetch-to-node": "^2.1.0",
     "helmet": "^9.0.0",
+    "jose": "^6.3.1",
     "nodemailer": "^10.6.10",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

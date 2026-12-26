@@ -178,10 +178,14 @@ interface AppContextType {
     success: boolean;
     error?: string;
     verificationRequired?: boolean;
+    verificationExpiresInSeconds?: number;
+    resendAvailableInSeconds?: number;
     role?: UserRole;
   }>;
-  verifyEmailToken: (token: string) => Promise<{ success: boolean; error?: string }>;
-  resendVerificationEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  verifyEmailCode: (email: string, code: string) => Promise<{ success: boolean; error?: string }>;
+  resendVerificationEmail: (
+    email: string
+  ) => Promise<{ success: boolean; error?: string; retryAfterSeconds?: number }>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   resetPassword: (
     token: string,
@@ -1493,6 +1497,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     success: boolean;
     error?: string;
     verificationRequired?: boolean;
+    verificationExpiresInSeconds?: number;
+    resendAvailableInSeconds?: number;
     role?: UserRole;
   }> => {
     try {
@@ -1585,7 +1591,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       addToast(
         'Account Created',
-        'Check your inbox for a verification link to activate your account.',
+        'Check your inbox for a 6-digit verification code to activate your account.',
         'success'
       );
       if (pendingCoAuthor.length > 0) {
@@ -1595,15 +1601,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'info'
         );
       }
-      return { success: true, verificationRequired: result.verificationRequired };
+      return {
+        success: true,
+        verificationRequired: result.verificationRequired,
+        verificationExpiresInSeconds: result.verificationExpiresInSeconds,
+        resendAvailableInSeconds: result.resendAvailableInSeconds,
+      };
     } catch (error) {
       return { success: false, error: getApiErrorMessage(error, 'Registration failed.') };
     }
   };
 
-  const verifyEmailToken = async (token: string) => {
+  const verifyEmailCode = async (email: string, code: string) => {
     try {
-      const result = await authVerifyEmail(token);
+      const result = await authVerifyEmail(email.trim().toLowerCase(), code.trim());
       setUsers((prev) =>
         prev.map((entry) =>
           entry.id === result.user.id
@@ -1624,17 +1635,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resendVerificationEmail = async (email: string) => {
     try {
-      await authResendVerification(email.trim().toLowerCase());
+      const result = await authResendVerification(email.trim().toLowerCase());
       addToast(
-        'Verification E-mail Sent',
-        'If that account exists and is not yet verified, a new verification link has been sent.',
+        'Verification Code Sent',
+        'If that account exists and is not yet verified, a new verification code has been sent.',
         'info'
       );
-      return { success: true };
+      return { success: true, retryAfterSeconds: result.retryAfterSeconds };
     } catch (error) {
       return {
         success: false,
-        error: getApiErrorMessage(error, 'Could not resend the verification e-mail.'),
+        error: getApiErrorMessage(error, 'Could not resend the verification code.'),
       };
     }
   };
@@ -3963,7 +3974,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logout,
         switchRole,
         registerUser,
-        verifyEmailToken,
+        verifyEmailCode,
         resendVerificationEmail,
         requestPasswordReset,
         resetPassword,

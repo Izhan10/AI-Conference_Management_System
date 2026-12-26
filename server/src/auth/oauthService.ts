@@ -1,4 +1,11 @@
 import type { Logger } from 'pino';
+import {
+  createLocalJWKSet,
+  jwtVerify,
+  type JSONWebKeySet,
+  type JWTPayload,
+  type JWTVerifyGetKey,
+} from 'jose';
 import type { AppConfig, OAuthProviderConfig } from '../config/env.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { OAuthProvider } from '../generated/prisma/enums.js';
@@ -13,11 +20,19 @@ export type OAuthProviderName = 'google' | 'microsoft';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_HTTP_TIMEOUT_MS = 10_000;
 const TWO_FACTOR_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const JWKS_CACHE_TTL_MS = 15 * 60 * 1000;
+const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+const MICROSOFT_CONSUMER_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MICROSOFT_ISSUER_PATTERN =
+  /^https:\/\/login\.microsoftonline\.com\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/v2\.0$/i;
 
 interface OAuthStatePayload {
   p: OAuthProviderName;
   s: string;
   v: string;
+  n: string;
   e: number;
 }
 
@@ -114,6 +129,8 @@ export const createOAuthService = ({
       payload.p !== provider ||
       typeof payload.s !== 'string' ||
       typeof payload.v !== 'string' ||
+      typeof payload.n !== 'string' ||
+      payload.n.length < 20 ||
       typeof payload.e !== 'number' ||
       payload.e <= Date.now() ||
       !constantTimeEqual(payload.s, returnedState)
@@ -127,6 +144,7 @@ export const createOAuthService = ({
     const providerConfig = getConfig(provider);
     const state = generateOpaqueToken(24);
     const codeVerifier = generateOpaqueToken(32);
+    const nonce = generateOpaqueToken(24);
     // RFC 7636 S256: BASE64URL(SHA-256(ASCII(code_verifier))).
     const challenge = Buffer.from(sha256Hex(codeVerifier), 'hex').toString('base64url');
 
@@ -134,6 +152,7 @@ export const createOAuthService = ({
       p: provider,
       s: state,
       v: codeVerifier,
+      n: nonce,
       e: Date.now() + OAUTH_STATE_TTL_MS,
     };
     const stateCookieValue = signState(payload);
@@ -142,11 +161,9 @@ export const createOAuthService = ({
       client_id: providerConfig.clientId,
       redirect_uri: providerConfig.redirectUri,
       response_type: 'code',
-      scope:
-        provider === 'google'
-          ? 'openid email profile'
-          : 'openid email profile User.Read',
+      scope: 'openid email profile',
       state,
+      nonce,
       code_challenge: challenge,
       code_challenge_method: 'S256',
       prompt: 'select_account',
@@ -200,12 +217,123 @@ export const createOAuthService = ({
     return body as Record<string, unknown>;
   };
 
+  interface JwksCacheEntry {
+    resolver: JWTVerifyGetKey;
+    fetchedAt: number;
+  }
+  const jwksCache = new Map<string, JwksCacheEntry>();
+  const microsoftTenantCache = new Map<string, string>();
+
+  const getJwksResolver = async (url: string): Promise<JWTVerifyGetKey> => {
+    const cached = jwksCache.get(url);
+    if (cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
+      return cached.resolver;
+    }
+
+    const body = await fetchJson(
+      url,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      'OAUTH_JWKS_FAILED'
+    );
+    const keys = body.keys;
+    if (!Array.isArray(keys) || keys.length === 0) {
+      throw new OAuthProviderError('OAUTH_JWKS_FAILED');
+    }
+    const resolver = createLocalJWKSet(body as unknown as JSONWebKeySet);
+    jwksCache.set(url, { resolver, fetchedAt: Date.now() });
+    return resolver;
+  };
+
+  const resolveMicrosoftTenantId = async (tenant: string): Promise<string> => {
+    const cacheKey = tenant.toLowerCase();
+    const cached = microsoftTenantCache.get(cacheKey);
+    if (cached) return cached;
+
+    const metadataUrl = `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/v2.0/.well-known/openid-configuration`;
+    const metadata = await fetchJson(
+      metadataUrl,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      'OAUTH_PROVIDER_METADATA_FAILED'
+    );
+    const issuer = stringClaim(metadata.issuer);
+    const match = issuer?.match(MICROSOFT_ISSUER_PATTERN);
+    const tenantId = match?.[1]?.toLowerCase();
+    if (!tenantId) {
+      throw new OAuthProviderError('OAUTH_PROVIDER_METADATA_FAILED');
+    }
+    microsoftTenantCache.set(cacheKey, tenantId);
+    return tenantId;
+  };
+
+  const validateMicrosoftClaims = async (
+    payload: JWTPayload,
+    configuredTenant: string | undefined
+  ): Promise<void> => {
+    const tenantId = stringClaim(payload.tid)?.toLowerCase();
+    const issuer = stringClaim(payload.iss);
+    const issuerMatch = issuer?.match(MICROSOFT_ISSUER_PATTERN);
+    const issuerTenant = issuerMatch?.[1]?.toLowerCase();
+    if (!tenantId || !issuerTenant || issuerTenant !== tenantId) {
+      throw new OAuthProviderError('OAUTH_ID_TOKEN_INVALID');
+    }
+
+    const tenant = (configuredTenant ?? 'common').toLowerCase();
+    if (tenant === 'common') return;
+    if (tenant === 'organizations') {
+      if (tenantId === MICROSOFT_CONSUMER_TENANT_ID) {
+        throw new OAuthProviderError('OAUTH_ID_TOKEN_INVALID');
+      }
+      return;
+    }
+
+    const expectedTenant = UUID_PATTERN.test(tenant)
+      ? tenant
+      : await resolveMicrosoftTenantId(tenant);
+    if (tenantId !== expectedTenant) {
+      throw new OAuthProviderError('OAUTH_ID_TOKEN_INVALID');
+    }
+  };
+
+  const verifyIdToken = async (
+    provider: OAuthProviderName,
+    providerConfig: OAuthProviderConfig,
+    idToken: string,
+    expectedNonce: string
+  ): Promise<JWTPayload> => {
+    const jwksUrl =
+      provider === 'google'
+        ? GOOGLE_JWKS_URL
+        : `https://login.microsoftonline.com/${encodeURIComponent(providerConfig.tenantId ?? 'common')}/discovery/v2.0/keys`;
+    const resolver = await getJwksResolver(jwksUrl);
+
+    let payload: JWTPayload;
+    try {
+      const verified = await jwtVerify(idToken, resolver, {
+        audience: providerConfig.clientId,
+        ...(provider === 'google' ? { issuer: GOOGLE_ISSUERS } : {}),
+        clockTolerance: 5,
+      });
+      payload = verified.payload;
+    } catch {
+      throw new OAuthProviderError('OAUTH_ID_TOKEN_INVALID');
+    }
+
+    const nonce = stringClaim(payload.nonce);
+    if (!nonce || !constantTimeEqual(nonce, expectedNonce)) {
+      throw new OAuthProviderError('OAUTH_ID_TOKEN_INVALID');
+    }
+    if (provider === 'microsoft') {
+      await validateMicrosoftClaims(payload, providerConfig.tenantId);
+    }
+    return payload;
+  };
+
   const exchangeCode = async (
     provider: OAuthProviderName,
     providerConfig: OAuthProviderConfig,
     code: string,
     codeVerifier: string
-  ): Promise<{ accessToken: string }> => {
+  ): Promise<{ idToken: string }> => {
     const tokenUrl =
       provider === 'google'
         ? 'https://oauth2.googleapis.com/token'
@@ -230,48 +358,52 @@ export const createOAuthService = ({
       },
       'OAUTH_TOKEN_EXCHANGE_FAILED'
     );
-    const accessToken = stringClaim(tokenJson.access_token);
-    if (!accessToken) {
+    const idToken = stringClaim(tokenJson.id_token);
+    if (!idToken) {
       throw new OAuthProviderError('OAUTH_TOKEN_EXCHANGE_FAILED');
     }
-    return { accessToken };
+    return { idToken };
   };
 
-  const fetchProfile = async (
+  const profileFromClaims = (
     provider: OAuthProviderName,
-    accessToken: string
-  ): Promise<OAuthProfile> => {
-    const userInfoUrl =
-      provider === 'google'
-        ? 'https://openidconnect.googleapis.com/v1/userinfo'
-        : 'https://graph.microsoft.com/oidc/userinfo';
-    const info = await fetchJson(
-      userInfoUrl,
-      {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-      },
-      'OAUTH_PROFILE_FAILED'
-    );
-
-    const providerAccountId = stringClaim(info.sub) ?? stringClaim(info.id);
-    const rawEmail =
-      stringClaim(info.email) ??
-      (provider === 'microsoft' ? stringClaim(info.preferred_username) : undefined);
-    const email = rawEmail?.toLowerCase();
-    const emailVerified =
-      info.email_verified === true || (provider === 'microsoft' && info.email_verified !== false);
-    const name = (stringClaim(info.name) ?? email?.split('@')[0] ?? 'Researcher').slice(0, 120);
-
+    payload: JWTPayload
+  ): OAuthProfile => {
+    const providerAccountId = stringClaim(payload.sub);
     if (!providerAccountId || providerAccountId.length > 255) {
       throw new OAuthProviderError('OAUTH_PROFILE_INCOMPLETE');
     }
+
+    let rawEmail: string | undefined;
+    let emailVerified = false;
+
+    if (provider === 'google') {
+      rawEmail = stringClaim(payload.email)?.toLowerCase();
+      emailVerified = payload.email_verified === true;
+    } else {
+      const primaryEmail = stringClaim(payload.verified_primary_email)?.toLowerCase();
+      const emailClaim = stringClaim(payload.email)?.toLowerCase();
+      if (primaryEmail && isValidEmail(primaryEmail)) {
+        rawEmail = primaryEmail;
+        emailVerified = true;
+      } else if (emailClaim && isValidEmail(emailClaim) && payload.xms_edov === true) {
+        rawEmail = emailClaim;
+        emailVerified = true;
+      } else {
+        rawEmail = emailClaim ?? primaryEmail;
+      }
+    }
+
+    const email = rawEmail;
     if (!email || !isValidEmail(email)) {
       throw new OAuthProviderError('OAUTH_EMAIL_REQUIRED');
     }
     if (!emailVerified) {
       throw new OAuthProviderError('OAUTH_EMAIL_UNVERIFIED');
     }
+
+    const claimedName = stringClaim(payload.name)?.replace(/\s+/g, ' ').trim();
+    const name = (claimedName || email.split('@')[0] || 'Researcher').slice(0, 120);
     return { providerAccountId, email, name };
   };
 
@@ -350,6 +482,12 @@ export const createOAuthService = ({
       include: { systemRoles: true },
     });
     if (existingUser) {
+      // Linking by e-mail is only safe when the existing AICMS account has
+      // already proven ownership of that address. Otherwise an unverified
+      // pre-registration could be hijacked by a later provider sign-in.
+      if (!existingUser.emailVerifiedAt) {
+        throw new OAuthProviderError('OAUTH_EMAIL_CONFLICT');
+      }
       try {
         const linked = await linkIdentity(existingUser.id, existingUser.emailVerifiedAt);
         await writeAuditLog(
@@ -431,8 +569,9 @@ export const createOAuthService = ({
       throw new AppError(400, 'OAUTH_STATE_INVALID', 'The sign-in request could not be verified. Please try again.');
     }
     const state = verifyState(provider, params.stateCookie, params.state);
-    const { accessToken } = await exchangeCode(provider, providerConfig, params.code, state.v);
-    const profile = await fetchProfile(provider, accessToken);
+    const { idToken } = await exchangeCode(provider, providerConfig, params.code, state.v);
+    const claims = await verifyIdToken(provider, providerConfig, idToken, state.n);
+    const profile = profileFromClaims(provider, claims);
     const { user } = await resolveUser(provider, profile, context);
 
     if (user.twoFactorEnabled) {

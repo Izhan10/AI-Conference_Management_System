@@ -69,6 +69,13 @@ const twoFactorVerifySchema = z
   });
 
 const resendSchema = z.object({ email: emailSchema });
+const verifyEmailSchema = z.object({
+  email: emailSchema,
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+});
 const forgotSchema = z.object({ email: emailSchema });
 const resetSchema = z.object({ token: tokenSchema, newPassword: passwordSchema });
 const changePasswordSchema = z.object({
@@ -182,6 +189,8 @@ export const createAuthRouter = ({
         {
           user: result.user,
           verificationRequired: result.verificationRequired,
+          verificationExpiresInSeconds: result.verificationExpiresInSeconds,
+          resendAvailableInSeconds: result.resendAvailableInSeconds,
         },
         201
       );
@@ -253,10 +262,10 @@ export const createAuthRouter = ({
   router.post(
     '/email/verify',
     authRateLimit(20),
-    validate({ body: z.object({ token: tokenSchema }) }),
+    validate({ body: verifyEmailSchema }),
     async (req, res) => {
-      const { token } = bodyOf<{ token: string }>(req);
-      const result = await authService.verifyEmail(token, contextOf(req));
+      const { email, code } = bodyOf<{ email: string; code: string }>(req);
+      const result = await authService.verifyEmail({ email, code }, contextOf(req));
       sendData(res, { verified: true, user: result.user });
     }
   );
@@ -267,12 +276,13 @@ export const createAuthRouter = ({
     validate({ body: resendSchema }),
     async (req, res) => {
       const { email } = bodyOf<{ email: string }>(req);
-      await authService.resendVerification(email, contextOf(req));
+      const result = await authService.resendVerification(email, contextOf(req));
       sendData(
         res,
         {
           message:
-            'If that account exists and is not yet verified, a new verification e-mail has been sent.',
+            'If that account exists and is not yet verified, a new verification code has been sent.',
+          retryAfterSeconds: result.retryAfterSeconds,
         },
         202
       );

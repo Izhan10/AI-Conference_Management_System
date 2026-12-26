@@ -19,7 +19,6 @@ export const RegisterPage: React.FC = () => {
   const [affiliation, setAffiliation] = useState('');
   const [country, setCountry] = useState('Pakistan');
   const [interestsText, setInterestsText] = useState('Machine Learning, Distributed Systems');
-  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -50,52 +49,19 @@ export const RegisterPage: React.FC = () => {
         return;
       }
       // Registration never signs the user in: the account stays unverified
-      // until the e-mail link is opened.
-      setSubmitted(true);
+      // until the 6-digit code sent to their e-mail is entered.
+      const verifyParams = new URLSearchParams({
+        email: email.trim().toLowerCase(),
+        sent: '1',
+      });
+      if (coAuthorToken) {
+        verifyParams.set('returnTo', `/invite/co-author/${encodeURIComponent(coAuthorToken)}`);
+      }
+      navigate(`/verify-email?${verifyParams.toString()}`);
     } finally {
       setIsSubmitting(false);
     }
   };
-
-  if (submitted) {
-    return (
-      <div className="w-full max-w-[440px] mx-auto">
-        <div className="hero">
-          <div className="logo">AICMS</div>
-          <p className="text-[13px] text-[#434653]">Submit, track and present your papers.</p>
-        </div>
-        <div className="card box text-center space-y-3">
-          <div className="ok-ic">@</div>
-          <h2>Check your email</h2>
-          <p className="text-[13px] text-[#434653] leading-relaxed">
-            We sent a verification link to <b className="text-[#17233D]">{email}</b>. Open the link
-            in that e-mail to activate your account. The link expires in 24 hours.
-          </p>
-          <div className="space-y-2 pt-2">
-            {coAuthorToken && (
-              <button
-                type="button"
-                className="btn w"
-                onClick={() => navigate(`/invite/co-author/${encodeURIComponent(coAuthorToken)}`)}
-              >
-                Return to co-author invitation after verification
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn o w"
-              onClick={() => navigate('/verify-email')}
-            >
-              Verification help
-            </button>
-            <button type="button" className="btn o w" onClick={() => navigate('/login')}>
-              Back to login
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="w-full max-w-[480px] mx-auto">

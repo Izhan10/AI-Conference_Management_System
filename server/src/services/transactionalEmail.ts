@@ -1,6 +1,10 @@
 import type { Logger } from 'pino';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { EmailType } from '../generated/prisma/enums.js';
+import {
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EMAIL_OTP_TTL_MINUTES,
+} from '../auth/emailOtp.js';
 import { MailDeliveryError, type Mailer } from './mailer.js';
 
 interface TransactionalEmailInput {
@@ -83,30 +87,27 @@ export const sendTransactionalEmail = async (input: TransactionalEmailInput): Pr
   }
 };
 
-export const VERIFICATION_TOKEN_TTL_MINUTES = 24 * 60;
 export const PASSWORD_RESET_TTL_MINUTES = 30;
 
 const firstName = (name: string): string => name.trim().split(/\s+/)[0] || 'there';
 
 export const buildVerificationEmail = (
-  appUrl: string,
   name: string,
-  token: string
-): { subject: string; text: string } => {
-  const link = `${appUrl}/#/verify-email?token=${encodeURIComponent(token)}`;
-  return {
-    subject: 'Verify your AICMS e-mail address',
-    text: [
-      `Hello ${firstName(name)},`,
-      '',
-      'Thank you for registering on AICMS. Confirm your e-mail address to activate your account:',
-      link,
-      '',
-      `This link expires in ${VERIFICATION_TOKEN_TTL_MINUTES} minutes and can be used once.`,
-      'If you did not create this account, you can ignore this message.',
-    ].join('\n'),
-  };
-};
+  code: string
+): { subject: string; text: string } => ({
+  subject: 'Your AICMS verification code',
+  text: [
+    `Hello ${firstName(name)},`,
+    '',
+    'Thank you for registering on AICMS. Enter this verification code to activate your account:',
+    '',
+    `    ${code}`,
+    '',
+    `This code expires in ${EMAIL_OTP_TTL_MINUTES} minutes and can be used once.`,
+    `You can try the code up to ${EMAIL_OTP_MAX_ATTEMPTS} times before requesting a new one.`,
+    'If you did not create this account, you can ignore this message.',
+  ].join('\n'),
+});
 
 export const buildPasswordResetEmail = (
   appUrl: string,

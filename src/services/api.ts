@@ -296,8 +296,14 @@ export interface AuthSessionInfo {
   current: boolean;
 }
 
-export const authRegister = (input: RegisterInput): Promise<{ user: AuthUser; verificationRequired: boolean }> =>
-  apiRequest('/auth/register', { method: 'POST', json: input });
+export const authRegister = (
+  input: RegisterInput
+): Promise<{
+  user: AuthUser;
+  verificationRequired: boolean;
+  verificationExpiresInSeconds: number;
+  resendAvailableInSeconds: number;
+}> => apiRequest('/auth/register', { method: 'POST', json: input });
 
 export const authLogin = (email: string, password: string): Promise<LoginResponse> =>
   apiRequest('/auth/login', { method: 'POST', json: { email, password } });
@@ -307,10 +313,15 @@ export const authVerifyTwoFactor = (
 ): Promise<{ requiresTwoFactor: false; user: AuthUser }> =>
   apiRequest('/auth/two-factor/verify', { method: 'POST', json: input });
 
-export const authVerifyEmail = (token: string): Promise<{ verified: boolean; user: AuthUser }> =>
-  apiRequest('/auth/email/verify', { method: 'POST', json: { token } });
+export const authVerifyEmail = (
+  email: string,
+  code: string
+): Promise<{ verified: boolean; user: AuthUser }> =>
+  apiRequest('/auth/email/verify', { method: 'POST', json: { email, code } });
 
-export const authResendVerification = (email: string): Promise<{ message: string }> =>
+export const authResendVerification = (
+  email: string
+): Promise<{ message: string; retryAfterSeconds: number }> =>
   apiRequest('/auth/email/resend', { method: 'POST', json: { email } });
 
 export const authForgotPassword = (email: string): Promise<{ message: string }> =>

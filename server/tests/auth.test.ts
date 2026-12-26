@@ -9,6 +9,7 @@ import {
   decryptTwoFactorSecret,
   sha256Hex,
 } from '../src/auth/crypto.js';
+import { hashEmailOtp } from '../src/auth/emailOtp.js';
 import { currentTotpStep, generateTotpCode } from '../src/auth/totp.js';
 import { startTestDatabase, testConfig, type TestDatabase } from './helpers/database.js';
 import {
@@ -16,6 +17,7 @@ import {
   cookieHeader,
   createAgent,
   createAuthTestApp,
+  extractOtpFromMessage,
   extractTokenFromMessage,
   registerAndVerify,
   updateCookieJar,
@@ -121,8 +123,8 @@ describe('authentication API', () => {
     await database.prisma.user.deleteMany();
   });
 
-  it('registers accounts with hashed passwords and e-mails a hashed, single-use verification link', async () => {
-    const { app, mailer } = createAuthTestApp(database);
+  it('registers unverified accounts with a hashed six-digit OTP and e-mails the code', async () => {
+    const { app, mailer, config } = createAuthTestApp(database);
     const response = await request(app)
       .post('/api/v1/auth/register')
       .set('User-Agent', 'AuthTest/1.0')
@@ -131,6 +133,8 @@ describe('authentication API', () => {
     expect(response.status).toBe(201);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body.data.verificationRequired).toBe(true);
+    expect(response.body.data.verificationExpiresInSeconds).toBe(600);
+    expect(response.body.data.resendAvailableInSeconds).toBe(60);
     expect(response.body.data.user).toMatchObject({
       email: 'ayesha@example.test',
       name: 'Ayesha Khan',
@@ -151,18 +155,32 @@ describe('authentication API', () => {
     expect(user.passwordHash).toMatch(/^\$argon2id\$v=19\$/);
     expect(user.passwordHash).not.toContain(PASSWORD);
     expect(user.emailVerifiedAt).toBeNull();
+    expect(await database.prisma.userSystemRole.count({ where: { userId: user.id } })).toBe(0);
+    expect(await database.prisma.conferenceMembership.count({ where: { userId: user.id } })).toBe(0);
 
     const message = mailer.lastTo('ayesha@example.test');
     expect(message).toBeDefined();
-    expect(message?.subject).toContain('Verify your AICMS e-mail address');
-    const token = extractTokenFromMessage(message?.text ?? '', 'verify-email');
+    expect(message?.subject).toBe('Your AICMS verification code');
+    expect(message?.text).not.toMatch(/verify-email\?token=/);
+    const code = extractOtpFromMessage(message?.text ?? '');
+    expect(code).toMatch(/^\d{6}$/);
+    expect(bodyText).not.toContain(code);
 
-    const storedToken = await database.prisma.emailVerificationToken.findFirstOrThrow({
+    const storedToken = await database.prisma.emailVerificationToken.findUniqueOrThrow({
       where: { userId: user.id },
     });
-    expect(storedToken.tokenHash).toBe(sha256Hex(token));
-    expect(storedToken.tokenHash).not.toBe(token);
+    expect(storedToken.codeHash).toBe(hashEmailOtp(config.authSecret, user.id, code));
+    expect(storedToken.codeHash).not.toBe(code);
+    expect(storedToken.codeHash).not.toBe(sha256Hex(code));
     expect(storedToken.email).toBe('ayesha@example.test');
+    expect(storedToken.attempts).toBe(0);
+    expect(storedToken.consumedAt).toBeNull();
+    expect(storedToken.expiresAt.getTime() - storedToken.sentAt.getTime()).toBeGreaterThanOrEqual(
+      9 * 60 * 1000
+    );
+    expect(storedToken.expiresAt.getTime() - storedToken.sentAt.getTime()).toBeLessThanOrEqual(
+      11 * 60 * 1000
+    );
 
     const delivery = await database.prisma.emailDelivery.findFirstOrThrow({
       where: { userId: user.id },
@@ -174,7 +192,7 @@ describe('authentication API', () => {
       status: 'SENT',
       providerMessageId: 'capture:1',
     });
-    expect(JSON.stringify(delivery)).not.toContain(token);
+    expect(JSON.stringify(delivery)).not.toContain(code);
     expect(delivery.sentAt).toBeInstanceOf(Date);
 
     const audit = await database.prisma.auditLog.findFirstOrThrow({
@@ -184,6 +202,7 @@ describe('authentication API', () => {
     expect(audit.ipHash).toMatch(/^[0-9a-f]{64}$/);
     expect(audit.ipHash).not.toContain('127.0.0.1');
     expect(audit.userAgent).toBe('AuthTest/1.0');
+    expect(JSON.stringify(audit)).not.toContain(code);
 
     const duplicate = await request(app)
       .post('/api/v1/auth/register')
@@ -191,6 +210,24 @@ describe('authentication API', () => {
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.error.code).toBe('EMAIL_IN_USE');
     expect(mailer.messages.filter((entry) => entry.to === 'ayesha@example.test')).toHaveLength(1);
+  });
+
+  it('delivers verification codes to Gmail, Outlook, and Hotmail addresses', async () => {
+    const { app, mailer } = createAuthTestApp(database);
+    const addresses = ['gmail.user@gmail.com', 'outlook.user@outlook.com', 'hotmail.user@hotmail.com'];
+
+    for (const [index, email] of addresses.entries()) {
+      const response = await request(app)
+        .post('/api/v1/auth/register')
+        .send(registration({ email, name: `Researcher ${index + 1}` }));
+      expect(response.status).toBe(201);
+      expect(response.body.data.verificationRequired).toBe(true);
+      const message = mailer.lastTo(email);
+      expect(message?.subject).toBe('Your AICMS verification code');
+      const code = extractOtpFromMessage(message?.text ?? '');
+      expect(code).toMatch(/^\d{6}$/);
+      expect(JSON.stringify(response.body)).not.toContain(code);
+    }
   });
 
   it('keeps new accounts unverified and signed out even when REQUIRE_EMAIL_VERIFICATION is false', async () => {
@@ -211,14 +248,17 @@ describe('authentication API', () => {
     expect(cookieString(response, 'aicms_session')).toBeUndefined();
     expect(cookieString(response, 'aicms_csrf')).toBeUndefined();
     expect(mailer.messages).toHaveLength(1);
-    expect(mailer.messages[0]?.text).toMatch(/verify-email\?token=/);
+    expect(mailer.messages[0]?.text).not.toMatch(/verify-email\?token=/);
+    expect(extractOtpFromMessage(mailer.messages[0]?.text ?? '')).toMatch(/^\d{6}$/);
 
     const user = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'ayesha@example.test' },
     });
     expect(user.emailVerifiedAt).toBeNull();
     expect(
-      await database.prisma.emailVerificationToken.count({ where: { userId: user.id, usedAt: null } })
+      await database.prisma.emailVerificationToken.count({
+        where: { userId: user.id, consumedAt: null },
+      })
     ).toBe(1);
   });
 
@@ -252,7 +292,7 @@ describe('authentication API', () => {
       where: { userId: user.id },
     });
     expect(verificationTokens.length).toBeGreaterThan(0);
-    expect(verificationTokens.every((token) => token.usedAt === null)).toBe(true);
+    expect(verificationTokens.every((token) => token.consumedAt === null)).toBe(true);
   });
 
   it('validates registration and login inputs', async () => {
@@ -283,7 +323,7 @@ describe('authentication API', () => {
     expect(badLogin.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('verifies e-mail addresses once, blocks unverified login, and handles expiry and resends', async () => {
+  it('verifies with a single-use OTP and enforces resend cooldown, expiry, and replay protection', async () => {
     const { app, mailer } = createAuthTestApp(database);
     await request(app).post('/api/v1/auth/register').send(registration());
 
@@ -294,40 +334,55 @@ describe('authentication API', () => {
     expect(blocked.body.error.code).toBe('EMAIL_NOT_VERIFIED');
     expect(cookieString(blocked, 'aicms_session')).toBeUndefined();
 
-    const firstToken = extractTokenFromMessage(
-      mailer.lastTo('ayesha@example.test')?.text ?? '',
-      'verify-email'
-    );
+    const firstCode = extractOtpFromMessage(mailer.lastTo('ayesha@example.test')?.text ?? '');
+    const user = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'ayesha@example.test' },
+    });
 
-    const resend = await request(app)
+    const immediateResend = await request(app)
       .post('/api/v1/auth/email/resend')
       .send({ email: 'AYESHA@Example.Test' });
-    expect(resend.status).toBe(202);
-    const knownResendMessage = resend.body.data.message;
-    expect(knownResendMessage).toMatch(/If that account exists/);
+    expect(immediateResend.status).toBe(202);
+    const resendMessage = immediateResend.body.data.message;
+    expect(resendMessage).toMatch(/If that account exists/);
+    expect(immediateResend.body.data.retryAfterSeconds).toBe(60);
+    expect(mailer.messages).toHaveLength(1);
 
     const unknownResend = await request(app)
       .post('/api/v1/auth/email/resend')
       .send({ email: 'nobody@example.test' });
     expect(unknownResend.status).toBe(202);
-    expect(unknownResend.body.data.message).toBe(knownResendMessage);
+    expect(unknownResend.body.data.message).toBe(resendMessage);
+    expect(unknownResend.body.data.retryAfterSeconds).toBe(60);
+    expect(mailer.messages).toHaveLength(1);
+
+    await database.prisma.emailVerificationToken.update({
+      where: { userId: user.id },
+      data: { sentAt: new Date(Date.now() - 61_000) },
+    });
+    const resend = await request(app)
+      .post('/api/v1/auth/email/resend')
+      .send({ email: 'ayesha@example.test' });
+    expect(resend.status).toBe(202);
     expect(mailer.messages).toHaveLength(2);
+    const secondCode = extractOtpFromMessage(mailer.lastTo('ayesha@example.test')?.text ?? '');
+    expect(secondCode).not.toBe(firstCode);
 
-    const secondToken = extractTokenFromMessage(
-      mailer.lastTo('ayesha@example.test')?.text ?? '',
-      'verify-email'
-    );
-    expect(secondToken).not.toBe(firstToken);
-
-    const oldToken = await request(app)
+    const oldCode = await request(app)
       .post('/api/v1/auth/email/verify')
-      .send({ token: firstToken });
-    expect(oldToken.status).toBe(400);
-    expect(oldToken.body.error.code).toBe('INVALID_OR_EXPIRED_TOKEN');
+      .send({ email: 'ayesha@example.test', code: firstCode });
+    expect(oldCode.status).toBe(400);
+    expect(oldCode.body.error.code).toBe('INVALID_EMAIL_CODE');
+
+    const wrongCode = await request(app)
+      .post('/api/v1/auth/email/verify')
+      .send({ email: 'ayesha@example.test', code: wrongSixDigitCode(secondCode) });
+    expect(wrongCode.status).toBe(400);
+    expect(wrongCode.body.error.code).toBe('INVALID_EMAIL_CODE');
 
     const verified = await request(app)
       .post('/api/v1/auth/email/verify')
-      .send({ token: secondToken });
+      .send({ email: 'AYESHA@example.test', code: secondCode });
     expect(verified.status).toBe(200);
     expect(verified.body.data).toMatchObject({
       verified: true,
@@ -336,9 +391,9 @@ describe('authentication API', () => {
 
     const replay = await request(app)
       .post('/api/v1/auth/email/verify')
-      .send({ token: secondToken });
+      .send({ email: 'ayesha@example.test', code: secondCode });
     expect(replay.status).toBe(400);
-    expect(replay.body.error.code).toBe('INVALID_OR_EXPIRED_TOKEN');
+    expect(replay.body.error.code).toBe('INVALID_EMAIL_CODE');
 
     const resendVerified = await request(app)
       .post('/api/v1/auth/email/resend')
@@ -346,22 +401,78 @@ describe('authentication API', () => {
     expect(resendVerified.status).toBe(202);
     expect(mailer.messages).toHaveLength(2);
 
-    const user = await database.prisma.user.findUniqueOrThrow({
-      where: { email: 'ayesha@example.test' },
+    // An expired code is rejected even when it is otherwise correct.
+    await request(app)
+      .post('/api/v1/auth/register')
+      .send(registration({ email: 'expired@example.test', name: 'Expired User' }));
+    const expiredUser = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'expired@example.test' },
     });
-    await database.prisma.emailVerificationToken.create({
-      data: {
-        userId: user.id,
-        email: user.email,
-        tokenHash: sha256Hex('expired-verification-token'),
-        expiresAt: new Date(Date.now() - 60_000),
-      },
+    const expiredCode = extractOtpFromMessage(
+      mailer.lastTo('expired@example.test')?.text ?? ''
+    );
+    await database.prisma.emailVerificationToken.update({
+      where: { userId: expiredUser.id },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
     });
     const expired = await request(app)
       .post('/api/v1/auth/email/verify')
-      .send({ token: 'expired-verification-token' });
+      .send({ email: 'expired@example.test', code: expiredCode });
     expect(expired.status).toBe(400);
-    expect(expired.body.error.code).toBe('INVALID_OR_EXPIRED_TOKEN');
+    expect(expired.body.error.code).toBe('INVALID_EMAIL_CODE');
+    expect(
+      (await database.prisma.user.findUniqueOrThrow({ where: { id: expiredUser.id } }))
+        .emailVerifiedAt
+    ).toBeNull();
+  });
+
+  it('limits incorrect OTP attempts and requires a fresh code after lockout', async () => {
+    const { app, mailer } = createAuthTestApp(database);
+    await request(app).post('/api/v1/auth/register').send(registration());
+    const code = extractOtpFromMessage(mailer.lastTo('ayesha@example.test')?.text ?? '');
+    const wrong = wrongSixDigitCode(code);
+
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const response = await request(app)
+        .post('/api/v1/auth/email/verify')
+        .send({ email: 'ayesha@example.test', code: wrong });
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe('INVALID_EMAIL_CODE');
+    }
+
+    const user = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'ayesha@example.test' },
+    });
+    const token = await database.prisma.emailVerificationToken.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    expect(token.attempts).toBe(5);
+    expect(token.consumedAt).toBeNull();
+
+    const correctAfterLockout = await request(app)
+      .post('/api/v1/auth/email/verify')
+      .send({ email: 'ayesha@example.test', code });
+    expect(correctAfterLockout.status).toBe(400);
+    expect(correctAfterLockout.body.error.code).toBe('INVALID_EMAIL_CODE');
+    const stillUnverified = await database.prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+    });
+    expect(stillUnverified.emailVerifiedAt).toBeNull();
+
+    await database.prisma.emailVerificationToken.update({
+      where: { userId: user.id },
+      data: { sentAt: new Date(Date.now() - 61_000) },
+    });
+    const resend = await request(app)
+      .post('/api/v1/auth/email/resend')
+      .send({ email: 'ayesha@example.test' });
+    expect(resend.status).toBe(202);
+    const freshCode = extractOtpFromMessage(mailer.lastTo('ayesha@example.test')?.text ?? '');
+    const fresh = await request(app)
+      .post('/api/v1/auth/email/verify')
+      .send({ email: 'ayesha@example.test', code: freshCode });
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.data.user.emailVerified).toBe(true);
   });
 
   it('issues hashed server-side sessions, rejects bad credentials uniformly, and enforces CSRF on profile updates', async () => {
@@ -1184,15 +1295,14 @@ describe('authentication API', () => {
       .set('User-Agent', 'SecurityTest/1.0')
       .send(registration());
     expect(register.status).toBe(201);
-    const verificationToken = extractTokenFromMessage(
-      mailer.lastTo('ayesha@example.test')?.text ?? '',
-      'verify-email'
+    const verificationCode = extractOtpFromMessage(
+      mailer.lastTo('ayesha@example.test')?.text ?? ''
     );
     const verify = await request(app)
       .post('/api/v1/auth/email/verify?token=query-secret-value')
       .set('X-Request-Id', 'auth-log-check')
       .set('User-Agent', 'SecurityTest/1.0')
-      .send({ token: verificationToken });
+      .send({ email: 'ayesha@example.test', code: verificationCode });
     expect(verify.status).toBe(200);
 
     const failedLogin = await request(app)
@@ -1221,7 +1331,7 @@ describe('authentication API', () => {
     for (const secret of [
       PASSWORD,
       'Wrong-Password-Leak-Me',
-      verificationToken,
+      verificationCode,
       sessionToken,
       csrfToken,
       'query-secret-value',
@@ -1229,6 +1339,11 @@ describe('authentication API', () => {
     ]) {
       expect(output).not.toContain(secret);
     }
+
+    const verifyDelivery = await database.prisma.emailDelivery.findFirstOrThrow({
+      where: { toEmail: 'ayesha@example.test', type: 'VERIFICATION' },
+    });
+    expect(JSON.stringify(verifyDelivery)).not.toContain(verificationCode);
 
     const user = await database.prisma.user.findUniqueOrThrow({
       where: { email: 'ayesha@example.test' },
@@ -1245,7 +1360,7 @@ describe('authentication API', () => {
     expect(userAgents.LOGIN_SUCCEEDED).toBe('SecurityTest/1.0');
     expect(userAgents.PROFILE_UPDATED).toBe('AicmsTestAgent/1.0');
     const auditText = JSON.stringify(audits);
-    expect(auditText).not.toContain(verificationToken);
+    expect(auditText).not.toContain(verificationCode);
     expect(auditText).not.toContain(sessionToken);
     expect(auditText).not.toContain(PASSWORD);
   });

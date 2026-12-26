@@ -186,12 +186,12 @@ describe('PostgreSQL schema and Prisma integration', () => {
       })
     ).rejects.toMatchObject({ code: 'P2002' });
 
-    const tokenHash = 'd'.repeat(64);
+    const codeHash = 'd'.repeat(64);
     await prisma.emailVerificationToken.create({
       data: {
         userId: author.id,
         email: author.email,
-        tokenHash,
+        codeHash,
         expiresAt: new Date(Date.now() + 60_000),
       },
     });
@@ -200,7 +200,7 @@ describe('PostgreSQL schema and Prisma integration', () => {
         data: {
           userId: author.id,
           email: author.email,
-          tokenHash,
+          codeHash: 'e'.repeat(64),
           expiresAt: new Date(Date.now() + 60_000),
         },
       })

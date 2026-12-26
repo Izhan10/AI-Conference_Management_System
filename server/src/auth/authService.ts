@@ -10,10 +10,10 @@ import {
   buildVerificationEmail,
   PASSWORD_RESET_TTL_MINUTES,
   sendTransactionalEmail,
-  VERIFICATION_TOKEN_TTL_MINUTES,
 } from '../services/transactionalEmail.js';
 import { hashIpAddress, sanitizeUserAgent, writeAuditLog } from './audit.js';
 import {
+  constantTimeEqual,
   decryptTwoFactorSecret,
   encryptTwoFactorSecret,
   generateOpaqueToken,
@@ -23,6 +23,14 @@ import {
   sha256Hex,
   verifyPassword,
 } from './crypto.js';
+import {
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EMAIL_OTP_PATTERN,
+  EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
+  EMAIL_OTP_TTL_MINUTES,
+  generateEmailOtp,
+  hashEmailOtp,
+} from './emailOtp.js';
 import { issueSession, type IssuedSession, type SessionContext } from './session.js';
 import {
   buildOtpAuthUri,
@@ -35,6 +43,8 @@ import {
 const TWO_FACTOR_CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const MAX_TWO_FACTOR_ATTEMPTS = 5;
 const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+const INVALID_EMAIL_CODE_MESSAGE =
+  'That verification code is incorrect or has expired. Request a new code.';
 
 export interface AuthRequestContext extends SessionContext {
   ip: string;
@@ -154,17 +164,63 @@ export const createAuthService = ({
       include: { systemRoles: true },
     });
 
+  const issueEmailOtp = async (
+    user: { id: string; email: string },
+    options: { enforceCooldown: boolean }
+  ): Promise<{ code: string; expiresAt: Date } | null> => {
+    const code = generateEmailOtp();
+    const now = new Date();
+    const data = {
+      email: user.email,
+      codeHash: hashEmailOtp(config.authSecret, user.id, code),
+      expiresAt: new Date(now.getTime() + EMAIL_OTP_TTL_MINUTES * 60 * 1000),
+      attempts: 0,
+      sentAt: now,
+      consumedAt: null,
+    };
+
+    if (!options.enforceCooldown) {
+      await prisma.emailVerificationToken.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, ...data },
+        update: data,
+      });
+      return { code, expiresAt: data.expiresAt };
+    }
+
+    const cooldownCutoff = new Date(
+      now.getTime() - EMAIL_OTP_RESEND_COOLDOWN_SECONDS * 1000
+    );
+    const updated = await prisma.emailVerificationToken.updateMany({
+      where: { userId: user.id, sentAt: { lte: cooldownCutoff } },
+      data,
+    });
+    if (updated.count > 0) return { code, expiresAt: data.expiresAt };
+
+    const existing = await prisma.emailVerificationToken.findUnique({
+      where: { userId: user.id },
+      select: { id: true },
+    });
+    if (existing) return null;
+
+    try {
+      await prisma.emailVerificationToken.create({
+        data: { userId: user.id, ...data },
+      });
+      return { code, expiresAt: data.expiresAt };
+    } catch (error) {
+      // A concurrent request won the first-issue race; keep its cooldown.
+      if (isPrismaUniqueViolation(error)) return null;
+      throw error;
+    }
+  };
+
   const register = async (input: RegisterInput, context: AuthRequestContext) => {
     const email = normalizeEmail(input.email);
     const passwordHash = await hashPassword(input.password);
-    // New accounts are always unverified: a verification token is created and
-    // no session is issued, so the user must confirm the e-mail before signing in.
-    const rawVerificationToken = generateOpaqueToken(32);
-    const verification = {
-      rawToken: rawVerificationToken,
-      tokenHash: sha256Hex(rawVerificationToken),
-      expiresAt: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MINUTES * 60 * 1000),
-    };
+    // New accounts are always unverified: a six-digit OTP is created and no
+    // session is issued, so the user must confirm the e-mail before signing in.
+    let verificationCode = '';
 
     let user: UserWithRoles;
     try {
@@ -180,12 +236,13 @@ export const createAuthService = ({
           },
           include: { systemRoles: true },
         });
+        verificationCode = generateEmailOtp();
         await tx.emailVerificationToken.create({
           data: {
             userId: created.id,
             email,
-            tokenHash: verification.tokenHash,
-            expiresAt: verification.expiresAt,
+            codeHash: hashEmailOtp(config.authSecret, created.id, verificationCode),
+            expiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MINUTES * 60 * 1000),
           },
         });
         return created;
@@ -202,7 +259,7 @@ export const createAuthService = ({
     }
 
     await audit('REGISTER', context, { actorId: user.id, actorEmail: user.email });
-    const mail = buildVerificationEmail(config.appUrl, user.name, verification.rawToken);
+    const mail = buildVerificationEmail(user.name, verificationCode);
     await sendTransactionalEmail({
       prisma,
       mailer,
@@ -218,80 +275,100 @@ export const createAuthService = ({
     return {
       user: toAuthUser(user),
       verificationRequired: true,
+      verificationExpiresInSeconds: EMAIL_OTP_TTL_MINUTES * 60,
+      resendAvailableInSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
     };
   };
 
-  const verifyEmail = async (rawToken: string, context: AuthRequestContext) => {
-    const tokenHash = sha256Hex(rawToken);
-    const now = new Date();
-    const token = await prisma.emailVerificationToken.findUnique({
-      where: { tokenHash },
-      include: { user: true },
-    });
+  const verifyEmail = async (
+    input: { email: string; code: string },
+    context: AuthRequestContext
+  ) => {
+    const email = normalizeEmail(input.email);
+    const code = input.code.trim();
+    const invalid = () => new AppError(400, 'INVALID_EMAIL_CODE', INVALID_EMAIL_CODE_MESSAGE);
+    if (!EMAIL_OTP_PATTERN.test(code)) throw invalid();
 
+    const user = await findUserWithRoles({ email });
+    if (!user || user.emailVerifiedAt) throw invalid();
+
+    const token = await prisma.emailVerificationToken.findUnique({
+      where: { userId: user.id },
+    });
+    const now = new Date();
     if (
       !token ||
-      token.usedAt ||
+      token.consumedAt ||
       token.expiresAt <= now ||
-      token.user.deletedAt ||
-      normalizeEmail(token.email) !== normalizeEmail(token.user.email)
+      token.attempts >= EMAIL_OTP_MAX_ATTEMPTS ||
+      normalizeEmail(token.email) !== email
     ) {
-      throw new AppError(
-        400,
-        'INVALID_OR_EXPIRED_TOKEN',
-        'This verification link is invalid or has expired. Request a new one.'
-      );
+      throw invalid();
     }
 
-    const user = await prisma.$transaction(async (tx) => {
-      const consumed = await tx.emailVerificationToken.updateMany({
-        where: { id: token.id, usedAt: null, expiresAt: { gt: now } },
-        data: { usedAt: now },
+    const submittedHash = hashEmailOtp(config.authSecret, user.id, code);
+    if (!constantTimeEqual(submittedHash, token.codeHash)) {
+      const failed = await prisma.emailVerificationToken.updateMany({
+        where: {
+          id: token.id,
+          consumedAt: null,
+          expiresAt: { gt: now },
+          attempts: { lt: EMAIL_OTP_MAX_ATTEMPTS },
+        },
+        data: { attempts: { increment: 1 } },
       });
-      if (consumed.count === 0) {
-        throw new AppError(
-          400,
-          'INVALID_OR_EXPIRED_TOKEN',
-          'This verification link is invalid or has expired. Request a new one.'
-        );
+      if (failed.count > 0) {
+        await audit('EMAIL_VERIFICATION_FAILED', context, {
+          actorId: user.id,
+          actorEmail: user.email,
+          metadata: { attempts: token.attempts + 1 },
+        });
       }
-      await tx.emailVerificationToken.updateMany({
-        where: { userId: token.userId, usedAt: null },
-        data: { usedAt: now },
+      throw invalid();
+    }
+
+    const verifiedUser = await prisma.$transaction(async (tx) => {
+      const consumed = await tx.emailVerificationToken.updateMany({
+        where: {
+          id: token.id,
+          codeHash: token.codeHash,
+          consumedAt: null,
+          expiresAt: { gt: now },
+          attempts: { lt: EMAIL_OTP_MAX_ATTEMPTS },
+        },
+        data: { consumedAt: now },
       });
-      return tx.user.update({
-        where: { id: token.userId },
-        data: { emailVerifiedAt: token.user.emailVerifiedAt ?? now },
+      if (consumed.count === 0) throw invalid();
+
+      const marked = await tx.user.updateMany({
+        where: { id: user.id, emailVerifiedAt: null, deletedAt: null },
+        data: { emailVerifiedAt: now },
+      });
+      if (marked.count === 0) throw invalid();
+      return tx.user.findUniqueOrThrow({
+        where: { id: user.id },
         include: { systemRoles: true },
       });
     });
 
     await audit('EMAIL_VERIFIED', context, { actorId: user.id, actorEmail: user.email });
-    return { user: toAuthUser(user) };
+    return { user: toAuthUser(verifiedUser) };
   };
 
   const resendVerification = async (emailInput: string, context: AuthRequestContext) => {
     const email = normalizeEmail(emailInput);
     const user = await findUserWithRoles({ email });
-    if (!user || user.emailVerifiedAt) return;
+    if (!user || user.emailVerifiedAt) {
+      return { sent: false, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
+    }
 
-    const rawToken = generateOpaqueToken(32);
-    const tokenHash = sha256Hex(rawToken);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + VERIFICATION_TOKEN_TTL_MINUTES * 60 * 1000);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.emailVerificationToken.updateMany({
-        where: { userId: user.id, usedAt: null },
-        data: { usedAt: now },
-      });
-      await tx.emailVerificationToken.create({
-        data: { userId: user.id, email: user.email, tokenHash, expiresAt },
-      });
-    });
+    const issued = await issueEmailOtp(user, { enforceCooldown: true });
+    if (!issued) {
+      return { sent: false, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
+    }
 
     await audit('VERIFICATION_RESENT', context, { actorId: user.id, actorEmail: user.email });
-    const mail = buildVerificationEmail(config.appUrl, user.name, rawToken);
+    const mail = buildVerificationEmail(user.name, issued.code);
     await sendTransactionalEmail({
       prisma,
       mailer,
@@ -303,6 +380,7 @@ export const createAuthService = ({
       subject: mail.subject,
       text: mail.text,
     });
+    return { sent: true, retryAfterSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS };
   };
 
   const login = async (
@@ -333,7 +411,7 @@ export const createAuthService = ({
       throw new AppError(
         403,
         'EMAIL_NOT_VERIFIED',
-        'Verify your e-mail address before signing in. You can request a new verification link.'
+        'Verify your e-mail address before signing in. You can request a new verification code.'
       );
     }
 

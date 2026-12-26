@@ -31,7 +31,7 @@ export const LoginPage: React.FC = () => {
   const oauthError = searchParams.get('oauth_error');
   const returnTo = searchParams.get('returnTo');
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => searchParams.get('email') ?? '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -49,7 +49,7 @@ export const LoginPage: React.FC = () => {
 
   const handleResendVerification = async () => {
     if (!email.trim()) {
-      setError('Enter the e-mail address you registered with, then request a new link.');
+      setError('Enter the e-mail address you registered with, then request a new code.');
       return;
     }
     setIsResending(true);
@@ -57,11 +57,11 @@ export const LoginPage: React.FC = () => {
     try {
       const result = await resendVerificationEmail(email);
       if (!result.success) {
-        setError(result.error || 'Could not resend the verification e-mail.');
+        setError(result.error || 'Could not resend the verification code.');
         return;
       }
       setResendMessage(
-        'If that account exists and is not yet verified, a new verification link has been sent.'
+        'If that account exists and is not yet verified, a new 6-digit verification code has been sent.'
       );
     } finally {
       setIsResending(false);
@@ -154,7 +154,7 @@ export const LoginPage: React.FC = () => {
           )}
 
           {errorCode === 'EMAIL_NOT_VERIFIED' && (
-            <div className="mt-2 space-y-2">
+            <div className="mt-2 space-y-1.5">
               {resendMessage ? (
                 <p className="text-xs text-[#14532d] m-0">{resendMessage}</p>
               ) : (
@@ -164,9 +164,15 @@ export const LoginPage: React.FC = () => {
                   disabled={isResending}
                   className="link text-xs bg-transparent border-0 p-0 cursor-pointer disabled:opacity-60"
                 >
-                  {isResending ? 'Sending new link...' : 'Resend verification e-mail'}
+                  {isResending ? 'Sending new code...' : 'Resend verification code'}
                 </button>
               )}
+              <Link
+                to={`/verify-email${email.trim() ? `?email=${encodeURIComponent(email.trim().toLowerCase())}` : ''}`}
+                className="link text-xs block"
+              >
+                Enter verification code
+              </Link>
             </div>
           )}
 
@@ -240,7 +246,7 @@ export const LoginPage: React.FC = () => {
         <div className="flex items-start gap-2 text-xs text-[#434653]">
           <ShieldCheck className="w-4 h-4 text-[#0045b7] shrink-0 mt-0.5" />
           <p className="m-0 leading-relaxed">
-            Accounts are protected with hashed passwords, optional e-mail verification,
+            Accounts are protected with hashed passwords, e-mail verification codes,
             authenticator-app two-factor authentication, and server-side sessions.
           </p>
         </div>

@@ -66,11 +66,19 @@ export interface AgentState {
   cookies: Record<string, string>;
 }
 
-export const extractTokenFromMessage = (text: string, route: 'verify-email' | 'reset-password'): string => {
+export const extractTokenFromMessage = (text: string, route: 'reset-password'): string => {
   const pattern = new RegExp(`/#/${route}\\?token=([A-Za-z0-9_-]+)`);
   const match = text.match(pattern);
   if (!match?.[1]) {
     throw new Error(`Token link for ${route} not found in captured e-mail.`);
+  }
+  return match[1];
+};
+
+export const extractOtpFromMessage = (text: string): string => {
+  const match = text.match(/^\s*(\d{6})\s*$/m);
+  if (!match?.[1]) {
+    throw new Error('Six-digit verification code not found in captured e-mail.');
   }
   return match[1];
 };
@@ -193,10 +201,12 @@ export const registerAndVerify = async (
   }
   const message = mailer.lastTo(user.email);
   if (!message) throw new Error('Verification e-mail was not captured.');
-  const token = extractTokenFromMessage(message.text, 'verify-email');
-  const verified = await request(app).post('/api/v1/auth/email/verify').send({ token });
+  const code = extractOtpFromMessage(message.text);
+  const verified = await request(app)
+    .post('/api/v1/auth/email/verify')
+    .send({ email: user.email, code });
   if (verified.status !== 200) {
     throw new Error(`Verification failed with ${verified.status}: ${JSON.stringify(verified.body)}`);
   }
-  return token;
+  return code;
 };
