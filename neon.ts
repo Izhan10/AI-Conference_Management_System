@@ -19,20 +19,22 @@ export default defineConfig({
       source: "./server/deploy/api",
       bundler: "none",
       env: {
-        // The deployment has no SMTP provider configured yet, so production
-        // validation (which requires SMTP) is not enabled. This is a demo
-        // deployment; configure SMTP and switch to production for real use.
+        // Keep the demo deployment in development mode so the seeded
+        // @aicms.local user switcher remains available. Transactional e-mail
+        // now uses the configured SMTP account; verification is enforced by the
+        // auth flows regardless of the environment flag.
         NODE_ENV: "development",
         APP_ORIGIN: "https://aicms-conference-system.netlify.app",
         APP_URL: "https://aicms-conference-system.netlify.app",
         API_PUBLIC_URL: "https://aicms-conference-system.netlify.app",
-        REQUIRE_EMAIL_VERIFICATION: "false",
+        REQUIRE_EMAIL_VERIFICATION: "true",
         // Hosted demo deployment: allow the demo user switcher for seeded
         // @aicms.local test accounts only (never for real user accounts).
         ENABLE_DEV_SWITCHER: "true",
         DEV_SWITCHER_ALLOW_REMOTE: "true",
-        MAIL_TRANSPORT: "file",
-        MAIL_OUTBOX_DIR: "/tmp/.mail-outbox",
+        MAIL_TRANSPORT: "smtp",
+        SMTP_URL: { value: process.env.SMTP_URL, required: true },
+        MAIL_FROM: { value: process.env.MAIL_FROM, required: true },
         STORAGE_ROOT: "/tmp/storage",
         STORAGE_BUCKET: "uploads",
         SESSION_COOKIE_NAME: "aicms_session",

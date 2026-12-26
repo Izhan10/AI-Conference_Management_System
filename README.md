@@ -507,9 +507,10 @@ npm run build:web
 netlify deploy --prod --dir dist --site <netlify-site-id> --no-build
 ```
 
-The deployed Function currently runs with `NODE_ENV=development` because no
-SMTP provider is configured; configure SMTP and switch to production settings
-before relying on e-mail verification, invitations or password resets.
+The deployed Function uses the Gmail SMTP account configured in `.env.local`
+for transactional e-mail. It remains on `NODE_ENV=development` so the seeded
+`@aicms.local` demo switcher stays available; OAuth and six-digit e-mail
+verification are enforced regardless of that flag.
 
 ## Phase 4 implementation status
 
@@ -550,9 +551,10 @@ before relying on e-mail verification, invitations or password resets.
 
 ## Known limitations
 
-- No real SMTP provider or Google/Microsoft OAuth credentials are configured.
-  Development e-mail is written to `server/.mail-outbox/`; provider buttons stay
-  hidden until real credentials are set.
+- Google OAuth and Gmail SMTP are configured for the live deployment through
+  git-ignored credentials; Microsoft OAuth is not configured. Local development
+  defaults to writing verification codes to `server/.mail-outbox/` unless
+  `MAIL_TRANSPORT=smtp` is set.
 - Live `db:status`/Neon smoke testing was not completed in this pass because
   the configured Neon endpoint was unreachable from the current environment.
   The full PGlite migration/test suite remains independent and passed.
