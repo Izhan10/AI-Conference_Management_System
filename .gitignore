@@ -26,3 +26,8 @@ storage/
 *.pfx
 *.jks
 *.keystore
+
+# E2E runtime artifacts and generated reports
+e2e/.runtime/
+e2e/test-results/
+e2e/playwright-report/
