@@ -19,7 +19,7 @@ const SERVER_STATUS_TO_UI: Record<PublicInvitationDto['status'], string> = {
 export const InviteReviewerPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
-  const { invitations, conferences, respondToInvitation } = useApp();
+  const { invitations, conferences, currentUser, respondToInvitation } = useApp();
 
   const isServerToken = isServerInvitationToken(token);
   const [serverInvitation, setServerInvitation] = useState<PublicInvitationDto | null>(null);
@@ -114,16 +114,54 @@ export const InviteReviewerPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [acceptModalOpen, declineModalOpen, declineConfirmed]);
 
+  const inviteReturnPath = `/invite/${encodeURIComponent(token || '')}`;
+  const authParams = () => {
+    const params = new URLSearchParams({
+      returnTo: inviteReturnPath,
+      email: invitation.email,
+    });
+    return params.toString();
+  };
+  const goToLogin = () => navigate(`/login?${authParams()}`);
+  const goToRegister = () => {
+    const params = new URLSearchParams({
+      returnTo: inviteReturnPath,
+      email: invitation.email,
+      invite: token || '',
+    });
+    navigate(`/register?${params.toString()}`);
+  };
+
   const handleConfirmAccept = async () => {
+    if (!currentUser) {
+      setAcceptModalOpen(false);
+      goToLogin();
+      return;
+    }
     const ok = await respondToInvitation(invitation.token, 'Accepted');
     if (!ok) return;
     setAcceptModalOpen(false);
-    navigate(`/invite/${invitation.token}/accepted`);
+    if (serverInvitation) {
+      setServerInvitation({ ...serverInvitation, status: 'ACCEPTED' });
+    }
+    navigate(`/invite/${invitation.token}/accepted`, {
+      state: serverInvitation
+        ? { invitation: { ...serverInvitation, status: 'ACCEPTED' as const } }
+        : undefined,
+    });
   };
 
   const handleConfirmDecline = async () => {
+    if (!currentUser) {
+      setDeclineModalOpen(false);
+      goToLogin();
+      return;
+    }
     const ok = await respondToInvitation(invitation.token, 'Declined', declineReason);
     if (!ok) return;
+    if (serverInvitation) {
+      setServerInvitation({ ...serverInvitation, status: 'DECLINED' });
+    }
     setDeclineConfirmed(true);
   };
 
@@ -275,26 +313,55 @@ export const InviteReviewerPage: React.FC = () => {
           </div>
 
           <div className="pt-8 mt-6 border-t border-[#E3E7EC] flex flex-col sm:flex-row items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => navigate('/login')}
-              className="text-[13px] font-medium text-[#737685] hover:text-[#17233D] cursor-pointer"
-            >
-              &larr; Return to Sign In
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser && invitation.status === 'Pending') {
+                    goToLogin();
+                    return;
+                  }
+                  navigate('/login');
+                }}
+                className="text-[13px] font-medium text-[#737685] hover:text-[#17233D] cursor-pointer"
+              >
+                &larr; Return to Sign In
+              </button>
+              {!currentUser && invitation.status === 'Pending' && (
+                <button
+                  type="button"
+                  onClick={goToRegister}
+                  className="text-[13px] font-semibold text-[#0045b7] hover:underline cursor-pointer"
+                >
+                  New to AICMS? Create Account
+                </button>
+              )}
+            </div>
 
             {invitation.status === 'Pending' ? (
               <div className="flex items-center gap-3 w-full sm:w-auto">
                 <button
                   type="button"
-                  onClick={() => setDeclineModalOpen(true)}
+                  onClick={() => {
+                    if (!currentUser) {
+                      goToLogin();
+                      return;
+                    }
+                    setDeclineModalOpen(true);
+                  }}
                   className="flex-1 sm:flex-none px-5 py-2.5 rounded-lg border border-[#E3E7EC] text-[#ba1a1a] hover:bg-[#ffdad6]/40 text-[13px] font-semibold transition-colors cursor-pointer"
                 >
                   Decline Invitation
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAcceptModalOpen(true)}
+                  onClick={() => {
+                    if (!currentUser) {
+                      goToLogin();
+                      return;
+                    }
+                    setAcceptModalOpen(true);
+                  }}
                   className="flex-1 sm:flex-none px-6 py-2.5 rounded-lg bg-[#2f5fd0] hover:bg-[#244DB0] text-white text-[13px] font-semibold shadow-sm transition-colors cursor-pointer"
                 >
                   Accept Review Invitation

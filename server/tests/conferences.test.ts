@@ -9,6 +9,9 @@ import {
   CaptureMailer,
   createAgent,
   createAuthTestApp,
+  registerAndVerify,
+  updateCookieJar,
+  type AgentState,
   type AuthAgent,
 } from './helpers/auth.js';
 
@@ -85,6 +88,19 @@ const makeAdmin = async (userId: string): Promise<void> => {
   await database.prisma.userSystemRole.create({
     data: { userId, role: SystemRole.ADMIN },
   });
+};
+
+const loginAgent = async (email: string): Promise<AuthAgent> => {
+  const response = await request(app)
+    .post('/api/v1/auth/login')
+    .set('User-Agent', 'AicmsTestAgent/1.0')
+    .send({ email, password: PASSWORD });
+  if (response.status !== 200) {
+    throw new Error(`Login failed with ${response.status}: ${JSON.stringify(response.body)}`);
+  }
+  const state: AgentState = { cookies: {} };
+  updateCookieJar(state, response.headers['set-cookie']);
+  return createAgent(app, config, state);
 };
 
 const inviteTokenFor = (email: string): string => {
@@ -411,6 +427,190 @@ describe('Phase 4: conference lifecycle and authorization', () => {
       decision: 'ACCEPTED',
     });
     expect(byId.status).toBe(410);
+  });
+
+  it('lets the Chair list Pending, Accepted and Declined invitations including unregistered invitees', async () => {
+    const { id: chairId, agent: chair } = await createVerifiedUser('Ledger Chair', 'ledger-chair@example.test');
+    const { id: adminId, agent: admin } = await createVerifiedUser('Ledger Admin', 'ledger-admin@example.test');
+    const { agent: acceptee } = await createVerifiedUser('Accepting Reviewer', 'acceptee@example.test');
+    const { agent: declinee } = await createVerifiedUser('Declining Reviewer', 'declinee@example.test');
+    await makeAdmin(adminId);
+
+    const created = await chair.csrfPost('/api/v1/conferences', proposal({ acronym: 'LED' }));
+    const conferenceId = created.body.data.conference.id as string;
+    await admin.csrfPost(`/api/v1/conferences/${conferenceId}/approve`);
+
+    const pendingInvite = await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'pending-only@example.test',
+      name: 'Pending Person',
+    });
+    expect(pendingInvite.status).toBe(201);
+    await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'acceptee@example.test',
+    });
+    await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'declinee@example.test',
+    });
+
+    const acceptToken = inviteTokenFor('acceptee@example.test');
+    const declineToken = inviteTokenFor('declinee@example.test');
+    expect((await acceptee.csrfPost('/api/v1/invitations/respond', {
+      token: acceptToken,
+      decision: 'ACCEPTED',
+    })).status).toBe(200);
+    expect((await declinee.csrfPost('/api/v1/invitations/respond', {
+      token: declineToken,
+      decision: 'DECLINED',
+      declineReason: 'Not available.',
+    })).status).toBe(200);
+
+    const ledger = await chair.get(`/api/v1/conferences/${conferenceId}/invitations`);
+    expect(ledger.status).toBe(200);
+    const byEmail = Object.fromEntries(
+      (ledger.body.data.invitations as Array<{ email: string; status: string; name: string | null }>).map(
+        (invitation) => [invitation.email, invitation]
+      )
+    );
+    expect(byEmail['pending-only@example.test']?.status).toBe('PENDING');
+    expect(byEmail['pending-only@example.test']?.name).toBe('Pending Person');
+    expect(byEmail['acceptee@example.test']?.status).toBe('ACCEPTED');
+    expect(byEmail['declinee@example.test']?.status).toBe('DECLINED');
+
+    expect((await acceptee.get(`/api/v1/conferences/${conferenceId}/invitations`)).status).toBe(403);
+    expect(
+      await database.prisma.notification.count({
+        where: { userId: chairId, conferenceId, title: { contains: 'Accepted' } },
+      })
+    ).toBe(1);
+    expect(
+      await database.prisma.notification.count({
+        where: { userId: chairId, conferenceId, title: { contains: 'Declined' } },
+      })
+    ).toBe(1);
+  });
+
+  it('blocks used or expired invitation links and grants no Reviewer role on decline', async () => {
+    const { agent: chair } = await createVerifiedUser('Expiry Chair', 'expiry-chair@example.test');
+    const { id: adminId, agent: admin } = await createVerifiedUser('Expiry Admin', 'expiry-admin@example.test');
+    const { id: activeAuthorId, agent: activeAuthor } = await createVerifiedUser(
+      'Active Author',
+      'active-author@example.test'
+    );
+    const { id: expiredUserId, agent: expiredUser } = await createVerifiedUser(
+      'Expired Invitee',
+      'expired-invitee@example.test'
+    );
+    await makeAdmin(adminId);
+
+    const created = await chair.csrfPost('/api/v1/conferences', proposal({ acronym: 'EXP' }));
+    const conferenceId = created.body.data.conference.id as string;
+    await admin.csrfPost(`/api/v1/conferences/${conferenceId}/approve`);
+    await database.prisma.conferenceMembership.create({
+      data: {
+        userId: activeAuthorId,
+        conferenceId,
+        status: 'ACTIVE',
+        roles: { create: [{ role: 'AUTHOR' }] },
+      },
+    });
+
+    await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'active-author@example.test',
+    });
+    const declinedToken = inviteTokenFor('active-author@example.test');
+    expect((await activeAuthor.get(`/api/v1/invitations/by-token/${declinedToken}`)).status).toBe(200);
+    const declined = await activeAuthor.csrfPost('/api/v1/invitations/respond', {
+      token: declinedToken,
+      decision: 'DECLINED',
+    });
+    expect(declined.status).toBe(200);
+    expect(declined.body.data.invitation.status).toBe('DECLINED');
+
+    const authorMembership = await database.prisma.conferenceMembership.findUniqueOrThrow({
+      where: { userId_conferenceId: { userId: activeAuthorId, conferenceId } },
+      include: { roles: true },
+    });
+    expect(authorMembership.status).toBe('ACTIVE');
+    expect(authorMembership.roles.map((entry) => entry.role)).toEqual(['AUTHOR']);
+    expect((await activeAuthor.get(`/api/v1/invitations/by-token/${declinedToken}`)).status).toBe(410);
+    expect((await activeAuthor.csrfPost('/api/v1/invitations/respond', {
+      token: declinedToken,
+      decision: 'ACCEPTED',
+    })).status).toBe(410);
+
+    const expiredInvite = await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'expired-invitee@example.test',
+    });
+    const expiredToken = inviteTokenFor('expired-invitee@example.test');
+    await database.prisma.reviewerInvitation.update({
+      where: { id: expiredInvite.body.data.invitation.id as string },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    expect((await expiredUser.get(`/api/v1/invitations/by-token/${expiredToken}`)).status).toBe(410);
+    expect((await expiredUser.csrfPost('/api/v1/invitations/respond', {
+      token: expiredToken,
+      decision: 'ACCEPTED',
+    })).status).toBe(410);
+    const invitedMembership = await database.prisma.conferenceMembership.findUniqueOrThrow({
+      where: { userId_conferenceId: { userId: expiredUserId, conferenceId } },
+      include: { roles: true },
+    });
+    expect(invitedMembership.status).toBe('INVITED');
+    expect(invitedMembership.roles.map((entry) => entry.role)).toEqual(['REVIEWER']);
+  });
+
+  it('lets a new registrant with the invited e-mail verify, sign in, and accept as Reviewer', async () => {
+    const { agent: chair } = await createVerifiedUser('New User Chair', 'new-user-chair@example.test');
+    const { id: adminId, agent: admin } = await createVerifiedUser('New User Admin', 'new-user-admin@example.test');
+    await makeAdmin(adminId);
+
+    const created = await chair.csrfPost('/api/v1/conferences', proposal({ acronym: 'NEW' }));
+    const conferenceId = created.body.data.conference.id as string;
+    await admin.csrfPost(`/api/v1/conferences/${conferenceId}/approve`);
+    await chair.csrfPost(`/api/v1/conferences/${conferenceId}/invitations`, {
+      email: 'brand-new-reviewer@example.test',
+      name: 'Brand New Reviewer',
+    });
+    const token = inviteTokenFor('brand-new-reviewer@example.test');
+
+    await registerAndVerify(app, mailer, {
+      name: 'Brand New Reviewer',
+      email: 'brand-new-reviewer@example.test',
+      password: PASSWORD,
+    });
+    const newUser = await database.prisma.user.findUniqueOrThrow({
+      where: { email: 'brand-new-reviewer@example.test' },
+    });
+    const agent = await loginAgent('brand-new-reviewer@example.test');
+
+    const preview = await agent.get(`/api/v1/invitations/by-token/${token}`);
+    expect(preview.status).toBe(200);
+    expect(preview.body.data.invitation.email).toBe('brand-new-reviewer@example.test');
+
+    const accepted = await agent.csrfPost('/api/v1/invitations/respond', {
+      token,
+      decision: 'ACCEPTED',
+    });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.data.invitation.acceptedById).toBe(newUser.id);
+    expect(
+      await database.prisma.user.count({ where: { email: 'brand-new-reviewer@example.test' } })
+    ).toBe(1);
+
+    const membership = await database.prisma.conferenceMembership.findUniqueOrThrow({
+      where: { userId_conferenceId: { userId: newUser.id, conferenceId } },
+      include: { roles: true },
+    });
+    expect(membership.status).toBe('ACTIVE');
+    expect(membership.roles.map((entry) => entry.role)).toContain('REVIEWER');
+
+    const workspace = await agent.get('/api/v1/workspace');
+    expect(workspace.status).toBe(200);
+    expect(workspace.body.data.memberships[0]).toMatchObject({
+      conferenceId,
+      status: 'ACTIVE',
+    });
+    expect(workspace.body.data.memberships[0].roles).toContain('REVIEWER');
   });
 
   it('enforces Chair-only multi-role grants and workspace notifications', async () => {

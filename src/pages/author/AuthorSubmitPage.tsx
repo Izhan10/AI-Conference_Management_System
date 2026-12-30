@@ -25,6 +25,9 @@ import {
 } from '../../services/trackEmbedder';
 import { FileDropzone } from '../../components/ui/FileDropzone';
 import { AIBadge } from '../../components/ui/AIBadge';
+import { isServerRecordId } from '../../services/conferenceApi';
+import { isDeadlinePassed } from '../../utils/deadlines';
+import { lookupRegisteredCoAuthor } from '../../services/userLookupApi';
 import { AlertCircle, CheckCircle2, FileText, Loader2, Paperclip, Sparkles, X } from 'lucide-react';
 
 interface CoAuthorFormItem {
@@ -34,6 +37,8 @@ interface CoAuthorFormItem {
   country: string;
   isRegistered: boolean;
   checked?: boolean;
+  checking?: boolean;
+  checkError?: string;
 }
 
 type ScanStatus = 'idle' | 'scanning' | 'done' | 'failed';
@@ -61,7 +66,6 @@ export const AuthorSubmitPage: React.FC = () => {
     currentUser,
     activeConference,
     conferences,
-    users,
     simulatedCurrentDate,
     submitPaper,
     addToast,
@@ -84,8 +88,11 @@ export const AuthorSubmitPage: React.FC = () => {
   const maxAuthors = targetConference.cfp?.rules?.maxAuthors || 8;
   const maxFileBytes = targetConference.cfp?.rules?.maxFileSizeBytes || 15 * 1024 * 1024;
   const maxFileMB = Number((maxFileBytes / (1024 * 1024)).toFixed(1));
-  const submissionDeadline = targetConference.cfp?.deadlines?.submission || '2026-11-20';
-  const isDeadlinePassed = simulatedCurrentDate > submissionDeadline;
+  const submissionDeadline = targetConference.cfp?.deadlines?.submission || '';
+  const submissionDeadlinePassed = isDeadlinePassed(submissionDeadline, {
+    useRealDate: isServerRecordId(targetConference.id),
+    simulatedDate: simulatedCurrentDate,
+  });
 
   const cfpTracks = targetConference.cfp?.tracks ?? [];
   const cfpTracksKey = cfpTracks.join('\u0001');
@@ -128,6 +135,8 @@ export const AuthorSubmitPage: React.FC = () => {
   const dirtyFieldsRef = useRef<Record<string, boolean>>({});
   const scanRequestRef = useRef(0);
   const suggestionRequestRef = useRef(0);
+  const coAuthorCheckSeqRef = useRef(0);
+  const coAuthorCheckRef = useRef<Record<number, number>>({});
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [isSuppDragOver, setIsSuppDragOver] = useState(false);
 
@@ -138,6 +147,7 @@ export const AuthorSubmitPage: React.FC = () => {
   const resetFormState = () => {
     scanRequestRef.current += 1;
     suggestionRequestRef.current += 1;
+    coAuthorCheckRef.current = {};
     dirtyFieldsRef.current = {};
     setStep(1);
     setManuscriptFile(null);
@@ -210,10 +220,11 @@ export const AuthorSubmitPage: React.FC = () => {
         nextBadges.paperType = true;
       }
 
+      let lookupFailed = false;
       if (!dirty.coAuthors && extracted.coAuthors.length > 0) {
         const currentEmail = (currentUser?.email || '').toLowerCase();
         const currentName = normalizePersonName(currentUser?.name || '');
-        const filteredCoAuthors = extracted.coAuthors
+        const baseCoAuthors = extracted.coAuthors
           .filter((ca) => {
             const email = (ca.email || '').toLowerCase();
             if (email && email === currentEmail) return false;
@@ -221,28 +232,39 @@ export const AuthorSubmitPage: React.FC = () => {
             return true;
           })
           .slice(0, Math.max(0, maxAuthors - 1))
-          .map((ca) => {
-            const email = (ca.email || '').toLowerCase();
-            const matched = email ? users.find((u) => u.email.toLowerCase() === email) : undefined;
-            if (matched) {
+          .map((ca) => ({
+            name: ca.name,
+            email: ca.email || '',
+            affiliation: ca.affiliation || '',
+            country: ca.country || '',
+            isRegistered: false,
+            checked: false,
+          }));
+        const filteredCoAuthors = await Promise.all(
+          baseCoAuthors.map(async (ca): Promise<CoAuthorFormItem> => {
+            const email = ca.email.trim().toLowerCase();
+            if (!email) return ca;
+            try {
+              const matched = await lookupRegisteredCoAuthor(email);
+              if (!matched.registered) return ca;
               return {
+                ...ca,
                 name: matched.name,
-                email: matched.email,
                 affiliation: matched.affiliation,
-                country: matched.country || ca.country || '',
+                country: matched.country || ca.country,
                 isRegistered: true,
                 checked: true,
               };
+            } catch {
+              lookupFailed = true;
+              return {
+                ...ca,
+                checkError: 'Could not check co-author registration. Click Check to try again.',
+              };
             }
-            return {
-              name: ca.name,
-              email: ca.email || '',
-              affiliation: ca.affiliation || '',
-              country: ca.country || '',
-              isRegistered: false,
-              checked: false,
-            };
-          });
+          })
+        );
+        if (requestId !== scanRequestRef.current) return;
         setCoAuthors(filteredCoAuthors);
         if (filteredCoAuthors.length > 0) {
           nextBadges.coAuthors = true;
@@ -253,8 +275,10 @@ export const AuthorSubmitPage: React.FC = () => {
       setScanStatus('done');
       addToast(
         'AI Scan Complete',
-        'Metadata found in the PDF was prefilled. Please select your track and review every badge-marked field on Step 2.',
-        'success'
+        lookupFailed
+          ? 'Metadata found in the PDF was prefilled, but one or more co-author registrations could not be checked. Review those co-authors on Step 2.'
+          : 'Metadata found in the PDF was prefilled. Please select your track and review every badge-marked field on Step 2.',
+        lookupFailed ? 'warning' : 'success'
       );
     } catch (error) {
       if (requestId !== scanRequestRef.current) return;
@@ -437,8 +461,9 @@ export const AuthorSubmitPage: React.FC = () => {
     setSuppFiles((prev) => [...prev, ...picked]);
   };
 
-  const handleCheckCoAuthor = (index: number) => {
+  const handleCheckCoAuthor = async (index: number) => {
     const target = coAuthors[index];
+    if (!target) return;
     const email = target.email.trim().toLowerCase();
     if (!email) {
       addToast('Email Required', 'Enter the co-author email before checking.', 'warning');
@@ -450,33 +475,72 @@ export const AuthorSubmitPage: React.FC = () => {
       return;
     }
 
-    const matched = users.find((u) => u.email.toLowerCase() === email);
+    const requestId = ++coAuthorCheckSeqRef.current;
+    coAuthorCheckRef.current[index] = requestId;
     setCoAuthors((prev) =>
-      prev.map((item, idx) => {
-        if (idx !== index) return item;
-        if (matched) {
-          return {
-            ...item,
-            name: matched.name,
-            email: matched.email,
-            affiliation: matched.affiliation,
-            country: matched.country || '',
-            isRegistered: true,
-            checked: true,
-          };
-        }
-        return { ...item, isRegistered: false, checked: true };
-      })
+      prev.map((item, idx) =>
+        idx === index ? { ...item, checking: true, checkError: undefined } : item
+      )
     );
 
-    if (matched) {
-      addToast('Registered User Found', `Loaded AICMS account details for ${matched.name}.`, 'success');
-    } else {
-      addToast(
-        'Not Registered in AICMS',
-        'Enter the co-author name. An invitation e-mail is sent when you submit.',
-        'info'
+    try {
+      const matched = await lookupRegisteredCoAuthor(email);
+      if (coAuthorCheckRef.current[index] !== requestId) return;
+
+      setCoAuthors((prev) =>
+        prev.map((item, idx) => {
+          if (idx !== index) return item;
+          if (matched.registered) {
+            return {
+              ...item,
+              name: matched.name,
+              affiliation: matched.affiliation,
+              country: matched.country || '',
+              isRegistered: true,
+              checked: true,
+              checking: false,
+              checkError: undefined,
+            };
+          }
+          return {
+            ...item,
+            isRegistered: false,
+            checked: true,
+            checking: false,
+            checkError: undefined,
+          };
+        })
       );
+
+      if (matched.registered) {
+        addToast('Registered User Found', `Loaded AICMS account details for ${matched.name}.`, 'success');
+      } else {
+        addToast(
+          'Not Registered in AICMS',
+          'Enter the co-author name. An invitation e-mail is sent when you submit.',
+          'info'
+        );
+      }
+    } catch (error) {
+      if (coAuthorCheckRef.current[index] !== requestId) return;
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not check co-author registration. Please try again.';
+      setCoAuthors((prev) =>
+        prev.map((item, idx) =>
+          idx === index
+            ? {
+                ...item,
+                isRegistered: false,
+                checked: false,
+                checking: false,
+                checkError: `Could not check co-author registration: ${message}`,
+              }
+            : item
+        )
+      );
+      addToast('Co-Author Check Failed', message, 'error');
     }
   };
 
@@ -497,6 +561,7 @@ export const AuthorSubmitPage: React.FC = () => {
 
   const handleRemoveCoAuthor = (index: number) => {
     markDirty('coAuthors');
+    coAuthorCheckRef.current = {};
     setCoAuthors((prev) => prev.filter((_, idx) => idx !== index));
   };
 
@@ -550,7 +615,7 @@ export const AuthorSubmitPage: React.FC = () => {
 
   const collectAllConfirmErrors = (): string[] => {
     const errs: string[] = [];
-    if (isDeadlinePassed) {
+    if (submissionDeadlinePassed) {
       errs.push(`Deadline passed. Submissions closed on ${submissionDeadline}.`);
     }
     if (!manuscriptFile) {
@@ -666,7 +731,7 @@ export const AuthorSubmitPage: React.FC = () => {
         <div className={step === 3 ? 'on' : ''}>3. Confirm</div>
       </div>
 
-      {isDeadlinePassed ? (
+      {submissionDeadlinePassed ? (
         <div className="err">
           <b>Deadline passed.</b> Submissions closed on {submissionDeadline}. New submissions cannot be confirmed while simulated date is {simulatedCurrentDate}.
         </div>
@@ -1093,10 +1158,18 @@ export const AuthorSubmitPage: React.FC = () => {
                     value={ca.email}
                     onChange={(e) => {
                       markDirty('coAuthors');
+                      coAuthorCheckRef.current[idx] = ++coAuthorCheckSeqRef.current;
                       setCoAuthors((prev) =>
                         prev.map((item, i) =>
                           i === idx
-                            ? { ...item, email: e.target.value, isRegistered: false, checked: false }
+                            ? {
+                                ...item,
+                                email: e.target.value,
+                                isRegistered: false,
+                                checked: false,
+                                checking: false,
+                                checkError: undefined,
+                              }
                             : item
                         )
                       );
@@ -1107,11 +1180,16 @@ export const AuthorSubmitPage: React.FC = () => {
                     type="button"
                     className="btn o s"
                     style={{ flex: 'none' }}
-                    onClick={() => handleCheckCoAuthor(idx)}
+                    onClick={() => void handleCheckCoAuthor(idx)}
+                    disabled={ca.checking}
                   >
                     Check
                   </button>
                 </div>
+
+                {ca.checkError && (
+                  <div className="err mt-2 mb-0">{ca.checkError}</div>
+                )}
 
                 {ca.checked && ca.isRegistered && (
                   <div className="alert g mt-2 mb-0">

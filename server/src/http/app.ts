@@ -18,10 +18,14 @@ import { requestId } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createConferenceRouter } from './routes/conferences.js';
+import { createReviewFormRouter } from './routes/reviewForms.js';
+import { createReviewFormService } from '../reviewForms/reviewFormService.js';
 import { createPaperService } from '../papers/paperService.js';
 import { createPaperRouter, createPublicCoAuthorInvitationRouter } from './routes/papers.js';
 import { createMailOutboxRouter } from './routes/mailOutbox.js';
 import { createDevSwitcherRouter } from './routes/devSwitcher.js';
+import { createUserLookupService } from '../users/userLookupService.js';
+import { createUserRouter } from './routes/users.js';
 import {
   createApiInfoRouter,
   createHealthRouter,
@@ -38,6 +42,14 @@ export interface AppDependencies extends HealthDependencies {
   /** Injectable fetch implementation for OAuth provider calls in tests. */
   oauthFetch?: typeof fetch;
 }
+
+const isLargePaperBodyRoute = (req: express.Request): boolean => {
+  const path = req.path.toLowerCase();
+  if (req.method === 'POST' && /^\/api\/v1\/papers\/?$/.test(path)) return true;
+  if (req.method === 'PUT' && /^\/api\/v1\/papers\/[^/]+\/?$/.test(path)) return true;
+  if (req.method === 'POST' && /^\/api\/v1\/papers\/[^/]+\/revise\/?$/.test(path)) return true;
+  return false;
+};
 
 const normalizeOrigin = (origin: string): string | null => {
   try {
@@ -114,7 +126,17 @@ export const createApp = ({
   app.use(helmet());
   app.use(cors(createCorsOptions(config)));
   app.use(cookieParser());
-  app.use(express.json({ limit: config.jsonBodyLimit, type: ['application/json', 'application/*+json'] }));
+  const globalJsonParser = express.json({
+    limit: config.jsonBodyLimit,
+    type: ['application/json', 'application/*+json'],
+  });
+  app.use((req, res, next) => {
+    if (isLargePaperBodyRoute(req)) {
+      next();
+      return;
+    }
+    globalJsonParser(req, res, next);
+  });
 
   app.use(
     '/api/v1',
@@ -160,8 +182,12 @@ export const createApp = ({
     }
     const paperService = createPaperService({ config, prisma, logger, mailer });
     app.use('/api/v1', createPublicCoAuthorInvitationRouter(paperService));
+    const userLookupService = createUserLookupService({ prisma });
+    app.use('/api/v1', createUserRouter({ userLookupService }));
     const conferenceService = createConferenceService({ config, prisma, logger, mailer });
     app.use('/api/v1', createConferenceRouter({ config, conferenceService }));
+    const reviewFormService = createReviewFormService({ prisma });
+    app.use('/api/v1', createReviewFormRouter({ config, reviewFormService }));
     app.use('/api/v1', createPaperRouter({ config, paperService }));
   }
 

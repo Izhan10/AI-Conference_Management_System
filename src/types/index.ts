@@ -212,13 +212,16 @@ export interface AssignmentConstraints {
 
 export interface ReviewCriterion {
   id: string;
+  key?: string;
   label: string;
   description: string;
   type: 'scale' | 'text' | 'choice';
   minScore?: number;
   maxScore?: number;
   scaleLabels?: string[]; // e.g. ["Poor", "Fair", "Good", "Very Good", "Excellent"]
+  options?: string[];
   required: boolean;
+  sortOrder?: number;
 }
 
 export interface ReviewFormConfig {

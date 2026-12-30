@@ -3,7 +3,14 @@ import { useApp } from '../../store/AppContext';
 import { Drawer } from '../../components/ui/Drawer';
 import { CommitteeMember } from '../../types';
 import { exportToCsv } from '../../services/mockFiles';
-import { searchServerUsers, type ServerUserSummary } from '../../services/conferenceApi';
+import { getApiErrorMessage } from '../../services/api';
+import {
+  isServerRecordId,
+  listServerInvitations,
+  searchServerUsers,
+  type ServerInvitationDto,
+  type ServerUserSummary,
+} from '../../services/conferenceApi';
 
 export const ChairCommitteePage: React.FC = () => {
   const { committee, inviteReviewer, users, activeConference, addToast } = useApp();
@@ -18,6 +25,37 @@ export const ChairCommitteePage: React.FC = () => {
   const [inviteName, setInviteName] = useState('');
   const [userQuery, setUserQuery] = useState('');
   const [serverUserMatches, setServerUserMatches] = useState<ServerUserSummary[]>([]);
+  const [serverInvitations, setServerInvitations] = useState<ServerInvitationDto[]>([]);
+  const [invitationsLoading, setInvitationsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isServerRecordId(activeConference.id)) {
+      setServerInvitations([]);
+      setInvitationsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setInvitationsLoading(true);
+    listServerInvitations(activeConference.id)
+      .then(({ invitations }) => {
+        if (!cancelled) setServerInvitations(invitations);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setServerInvitations([]);
+        addToast(
+          'Invitations Load Failed',
+          getApiErrorMessage(error, 'Could not load reviewer invitations for this conference.'),
+          'warning'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setInvitationsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConference.id, addToast]);
 
   useEffect(() => {
     const query = userQuery.trim();
@@ -65,6 +103,20 @@ export const ChairCommitteePage: React.FC = () => {
       .map(({ id, name, email }) => ({ id, name, email }));
   })();
 
+  const refreshServerInvitations = async () => {
+    if (!isServerRecordId(activeConference.id)) return;
+    try {
+      const { invitations } = await listServerInvitations(activeConference.id);
+      setServerInvitations(invitations);
+    } catch (error) {
+      addToast(
+        'Invitations Refresh Failed',
+        getApiErrorMessage(error, 'Could not refresh reviewer invitations for this conference.'),
+        'warning'
+      );
+    }
+  };
+
   const handleSendInvite = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inviteEmail.trim()) return;
@@ -74,6 +126,7 @@ export const ChairCommitteePage: React.FC = () => {
     setInviteName('');
     setUserQuery('');
     setInviteDrawerOpen(false);
+    await refreshServerInvitations();
   };
 
   const handleExportCommittee = () => {
@@ -311,6 +364,104 @@ export const ChairCommitteePage: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {isServerRecordId(activeConference.id) && (
+        <div className="rounded-lg bg-surface-container-lowest shadow-sm overflow-hidden">
+          <div className="p-space-lg border-b border-surface-container-low flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-headline-sm text-on-surface">Reviewer Invitation Responses</h2>
+              <p className="font-body-sm text-on-surface-variant mt-1">
+                Every invitation sent for {activeConference.acronym}, including invitations to people
+                who have not registered yet.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshServerInvitations()}
+              className="h-8 px-3 rounded bg-surface-container-lowest border border-outline-variant/50 font-label-md hover:bg-surface-container-low cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            {invitationsLoading ? (
+              <p className="p-space-lg font-body-sm text-secondary">Loading invitations...</p>
+            ) : serverInvitations.length === 0 ? (
+              <p className="p-space-lg font-body-sm text-secondary">
+                No reviewer invitations have been sent for this conference.
+              </p>
+            ) : (
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-surface-container-low border-b border-surface-container-high font-label-sm text-secondary uppercase">
+                    <th className="px-space-lg py-3">Invitee</th>
+                    <th className="px-space-md py-3">Status</th>
+                    <th className="px-space-md py-3">Sent</th>
+                    <th className="px-space-md py-3">Responded</th>
+                    <th className="px-space-lg py-3">Decline Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-container-low text-xs">
+                  {serverInvitations.map((invitation) => {
+                    const expired =
+                      invitation.status === 'PENDING' &&
+                      new Date(invitation.expiresAt).getTime() <= Date.now();
+                    const label = expired
+                      ? 'Expired'
+                      : invitation.status === 'PENDING'
+                        ? 'Pending'
+                        : invitation.status === 'ACCEPTED'
+                          ? 'Accepted'
+                          : invitation.status === 'DECLINED'
+                            ? 'Declined'
+                            : invitation.status === 'REVOKED'
+                              ? 'Revoked'
+                              : 'Expired';
+                    return (
+                      <tr key={invitation.id} className="hover:bg-surface-container-low/60">
+                        <td className="px-space-lg py-3.5">
+                          <p className="font-title-md text-on-surface">
+                            {invitation.name || invitation.email}
+                          </p>
+                          {invitation.name && (
+                            <p className="font-body-sm text-secondary">{invitation.email}</p>
+                          )}
+                        </td>
+                        <td className="px-space-md py-3.5">
+                          <span
+                            className={`px-2 py-0.5 rounded font-label-sm font-semibold uppercase ${
+                              label === 'Accepted'
+                                ? 'bg-tertiary-container text-on-tertiary-container'
+                                : label === 'Declined'
+                                  ? 'bg-error-container text-on-error-container'
+                                  : label === 'Pending'
+                                    ? 'bg-secondary-container text-on-secondary-container'
+                                    : 'bg-surface-container-high text-secondary'
+                            }`}
+                          >
+                            {label}
+                          </span>
+                        </td>
+                        <td className="px-space-md py-3.5 font-code-sm text-secondary">
+                          {new Date(invitation.invitedAt).toLocaleDateString()}
+                        </td>
+                        <td className="px-space-md py-3.5 font-code-sm text-secondary">
+                          {invitation.respondedAt
+                            ? new Date(invitation.respondedAt).toLocaleDateString()
+                            : '—'}
+                        </td>
+                        <td className="px-space-lg py-3.5 text-on-surface-variant">
+                          {invitation.declineReason || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Invite Reviewer Drawer */}
       <Drawer

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { getApiInfo, getOAuthStartUrl } from '../../services/api';
+import { isServerInvitationToken } from '../../services/conferenceApi';
 import { AlertCircle } from 'lucide-react';
 
 export const RegisterPage: React.FC = () => {
@@ -27,6 +28,10 @@ export const RegisterPage: React.FC = () => {
   const invitedEmail = searchParams.get('email') || '';
   const coAuthorToken = searchParams.get('coauthor');
   const isCoAuthorInvite = Boolean(coAuthorToken);
+  const reviewerInviteParam = searchParams.get('invite') || '';
+  const reviewerInviteToken = isServerInvitationToken(reviewerInviteParam) ? reviewerInviteParam : '';
+  const isReviewerInvite = Boolean(reviewerInviteToken);
+  const isInviteRegistration = isCoAuthorInvite || isReviewerInvite;
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState(invitedEmail);
@@ -70,7 +75,9 @@ export const RegisterPage: React.FC = () => {
         email: email.trim().toLowerCase(),
         sent: '1',
       });
-      if (coAuthorToken) {
+      if (reviewerInviteToken) {
+        verifyParams.set('returnTo', `/invite/${encodeURIComponent(reviewerInviteToken)}`);
+      } else if (coAuthorToken) {
         verifyParams.set('returnTo', `/invite/co-author/${encodeURIComponent(coAuthorToken)}`);
       }
       navigate(`/verify-email?${verifyParams.toString()}`);
@@ -93,6 +100,13 @@ export const RegisterPage: React.FC = () => {
           <div className="alert g">
             You were added as a co-author on a paper. Register with <b>{invitedEmail || 'the invited e-mail address'}</b> and
             the paper will be linked to your account automatically.
+          </div>
+        )}
+        {isReviewerInvite && (
+          <div className="alert g">
+            You were invited to review for a conference. Register with{' '}
+            <b>{invitedEmail || 'the invited e-mail address'}</b>; after verifying and signing in, you
+            will return to the invitation to accept it.
           </div>
         )}
 
@@ -118,7 +132,7 @@ export const RegisterPage: React.FC = () => {
             type="email"
             required
             value={email}
-            readOnly={isCoAuthorInvite}
+            readOnly={isInviteRegistration}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="ayesha.khan@university.edu"
           />

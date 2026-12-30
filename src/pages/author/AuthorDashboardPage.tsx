@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { useWorkspace } from '../../hooks/useWorkspace';
+import { isServerRecordId } from '../../services/conferenceApi';
+import { isDeadlinePassed } from '../../utils/deadlines';
 import { PaperStatus } from '../../types';
 
 export const AuthorDashboardPage: React.FC = () => {
@@ -28,8 +30,12 @@ export const AuthorDashboardPage: React.FC = () => {
     return matchesAuthor && p.conferenceId === activeConferenceId;
   });
 
-  const cameraDeadline = activeConference.cfp?.deadlines?.cameraReady || '2026-12-28';
-  const isCameraWindowOpen = simulatedCurrentDate <= cameraDeadline;
+  const deadlineOptions = {
+    useRealDate: isServerRecordId(activeConference.id),
+    simulatedDate: simulatedCurrentDate,
+  };
+  const cameraDeadline = activeConference.cfp?.deadlines?.cameraReady || '';
+  const isCameraWindowOpen = !isDeadlinePassed(cameraDeadline, deadlineOptions);
 
   const actionRequiredCount = myPapers.filter(
     (p) => p.status === 'Revision Required' || (p.status === 'Accepted' && isCameraWindowOpen)
@@ -43,7 +49,7 @@ export const AuthorDashboardPage: React.FC = () => {
   };
 
   const submissionDeadline = activeConference.cfp?.deadlines?.submission || '';
-  const updatesOpen = !submissionDeadline || simulatedCurrentDate <= submissionDeadline;
+  const updatesOpen = !isDeadlinePassed(submissionDeadline, deadlineOptions);
   const underReviewCount = myPapers.filter((p) => p.status === 'Under Review').length;
   const decidedCount = myPapers.filter((p) =>
     ['Accepted', 'Rejected', 'Camera Ready', 'Published'].includes(p.status)

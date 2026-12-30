@@ -6,6 +6,13 @@ const DEV_AUTH_SECRET = 'aicms-local-development-auth-secret-do-not-use-in-produ
 const DEV_TWO_FACTOR_KEY_SOURCE =
   'aicms-local-development-two-factor-key-do-not-use-in-production';
 
+// Paper submissions carry an original and an anonymized PDF in one JSON body.
+// Both are base64-encoded and bounded by the 50 MiB per-file upload schema.
+const MAX_PAPER_PDF_BYTES = 50 * 1024 * 1024;
+const base64Bytes = (bytes: number): number => Math.ceil(bytes / 3) * 4;
+const PAPER_JSON_BODY_LIMIT_BYTES =
+  base64Bytes(MAX_PAPER_PDF_BYTES) * 2 + 1024 * 1024;
+
 const optionalString = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.string().optional()
@@ -106,6 +113,7 @@ export interface AppConfig {
   rateLimitWindowMs: number;
   rateLimitMax: number;
   jsonBodyLimit: string;
+  paperJsonBodyLimit: number;
   authSecret: string;
   requireEmailVerification: boolean;
   enableDevSwitcher: boolean;
@@ -437,6 +445,7 @@ export const loadConfig = (source: NodeJS.ProcessEnv = process.env): AppConfig =
     rateLimitWindowMs: env.RATE_LIMIT_WINDOW_MS,
     rateLimitMax: env.RATE_LIMIT_MAX,
     jsonBodyLimit: env.JSON_BODY_LIMIT,
+    paperJsonBodyLimit: PAPER_JSON_BODY_LIMIT_BYTES,
     authSecret,
     requireEmailVerification: env.REQUIRE_EMAIL_VERIFICATION === 'true',
     enableDevSwitcher: env.ENABLE_DEV_SWITCHER === 'true',

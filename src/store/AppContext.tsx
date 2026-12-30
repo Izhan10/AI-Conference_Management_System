@@ -46,6 +46,7 @@ import {
 } from '../data/seed';
 import { buildAnonymizedReviewVersion, buildReviewVersion } from '../services/anonymizer';
 import { putOriginalPdf } from '../services/reviewPdfStore';
+import { currentLocalDate, isCalendarDate, isDeadlinePassed } from '../utils/deadlines';
 import {
   submitServerPaper,
   updateServerSubmission,
@@ -104,6 +105,13 @@ import {
   updateServerCfp,
   type ServerConferenceDto,
 } from '../services/conferenceApi';
+import {
+  createEmptyReviewFormConfig,
+  getServerReviewForm,
+  mapServerReviewForm,
+  saveServerReviewForm,
+  toServerReviewFormInput,
+} from '../services/reviewFormApi';
 
 export interface ToastMessage {
   id: string;
@@ -126,6 +134,9 @@ interface AppContextType {
   conferences: Conference[];
   papers: Paper[];
   reviewFormConfig: ReviewFormConfig;
+  /** True once a review form has been saved for the active conference. */
+  reviewFormConfigured: boolean;
+  reviewFormLoading: boolean;
   bids: Bid[];
   assignments: Assignment[];
   assignmentConstraints: AssignmentConstraints;
@@ -254,7 +265,9 @@ interface AppContextType {
 
   saveReview: (review: Omit<Review, 'id' | 'updatedAt'>) => { success: boolean; error?: string };
   updateCFP: (conferenceId: string, cfp: CallForPapers) => Promise<{ success: boolean; error?: string }>;
-  updateReviewFormConfig: (config: ReviewFormConfig) => void;
+  updateReviewFormConfig: (
+    config: ReviewFormConfig
+  ) => Promise<{ success: boolean; error?: string }>;
   recordDecision: (paperId: string, recommendation: 'Accept' | 'Reject' | 'Revision', notes?: string) => void;
   requestReviewClarification: (paperId: string, message: string) => void;
   referToAreaChair: (paperId: string, areaChairName: string, note: string) => void;
@@ -321,6 +334,10 @@ const readInitialStore = (): any => {
 };
 
 const initialStore = readInitialStore();
+const initialSimulatedDatePicked = initialStore?.simulatedDatePicked === true;
+const initialSimulatedDate = initialSimulatedDatePicked && isCalendarDate(initialStore?.simulatedCurrentDate)
+  ? initialStore.simulatedCurrentDate
+  : currentLocalDate();
 
 const initialMemberships: ConferenceMembership[] = (
   Array.isArray(initialStore?.memberships) ? initialStore.memberships : SEED_MEMBERSHIPS
@@ -763,8 +780,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const [reviewFormConfig, setReviewFormConfig] = useState<ReviewFormConfig>(
-    () => initialStore?.reviewFormConfig || SEED_REVIEW_FORM_CONFIG
+    () => SEED_REVIEW_FORM_CONFIG
   );
+  const [reviewFormConfigured, setReviewFormConfigured] = useState(false);
+  const [reviewFormLoading, setReviewFormLoading] = useState(false);
 
   const [bids, setBids] = useState<Bid[]>(
     () => initialStore?.bids || SEED_BIDS
@@ -849,8 +868,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => initialStore?.activityFeed || SEED_ACTIVITY_FEED
   );
 
-  const [simulatedCurrentDate, setSimulatedDateState] = useState<string>(
-    () => initialStore?.simulatedCurrentDate || '2026-11-09'
+  const [simulatedCurrentDate, setSimulatedDateState] = useState<string>(initialSimulatedDate);
+  const [simulatedDatePicked, setSimulatedDatePicked] = useState<boolean>(
+    () => initialSimulatedDatePicked && isCalendarDate(initialStore?.simulatedCurrentDate)
   );
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -867,7 +887,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastConferenceByRoleByUser,
         conferences: conferences.filter(isPrototypeRecord),
         papers: papers.filter(isPrototypeRecord),
-        reviewFormConfig,
+        // Review forms are persisted per conference by the API, never in browser storage.
         bids,
         assignments,
         assignmentConstraints,
@@ -882,6 +902,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditLogs,
         activityFeed,
         simulatedCurrentDate,
+        simulatedDatePicked,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch (e) {
@@ -894,7 +915,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastConferenceByRoleByUser,
     conferences,
     papers,
-    reviewFormConfig,
     bids,
     assignments,
     assignmentConstraints,
@@ -909,6 +929,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     auditLogs,
     activityFeed,
     simulatedCurrentDate,
+    simulatedDatePicked,
   ]);
 
   // Toast Helper
@@ -923,6 +944,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const removeToast = React.useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Review forms are owned by the API per conference. Only the active
+  // conference's Chair or Reviewers may load it; other roles receive no form.
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentUser || !activeConferenceId) {
+      setReviewFormLoading(false);
+      return;
+    }
+    if (!isServerRecordId(activeConferenceId)) {
+      setReviewFormConfig({ ...SEED_REVIEW_FORM_CONFIG, conferenceId: activeConferenceId });
+      setReviewFormConfigured(true);
+      setReviewFormLoading(false);
+      return;
+    }
+
+    const membership = memberships.find(
+      (entry) => entry.userId === currentUser.id && entry.conferenceId === activeConferenceId
+    );
+    const canRead =
+      membership?.status === 'Active' &&
+      membership.roles.some((role) => role === 'Chair' || role === 'Reviewer');
+    if (!canRead) {
+      setReviewFormConfig(createEmptyReviewFormConfig(activeConferenceId));
+      setReviewFormConfigured(false);
+      setReviewFormLoading(false);
+      return;
+    }
+
+    setReviewFormLoading(true);
+    getServerReviewForm(activeConferenceId)
+      .then(({ reviewForm }) => {
+        if (cancelled) return;
+        if (reviewForm) {
+          setReviewFormConfig(mapServerReviewForm(reviewForm));
+          setReviewFormConfigured(true);
+        } else {
+          setReviewFormConfig(createEmptyReviewFormConfig(activeConferenceId));
+          setReviewFormConfigured(false);
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setReviewFormConfig(createEmptyReviewFormConfig(activeConferenceId));
+        setReviewFormConfigured(false);
+        addToast(
+          'Review Form Load Failed',
+          getApiErrorMessage(error, 'Could not load the saved review form.'),
+          'warning'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setReviewFormLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, activeConferenceId, memberships, addToast]);
 
   // Activity & Audit log append helper
   const recordEvent = (
@@ -2179,7 +2259,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         reason: `Papers with status "${paper.status}" cannot be updated.`,
       };
     }
-    if (deadline && simulatedCurrentDate > deadline) {
+    if (
+      deadline &&
+      isDeadlinePassed(deadline, {
+        useRealDate: isServerRecordId(conf?.id),
+        simulatedDate: simulatedCurrentDate,
+      })
+    ) {
       return {
         open: false,
         deadline,
@@ -3151,10 +3237,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateReviewFormConfig = (config: ReviewFormConfig) => {
+  const updateReviewFormConfig = async (
+    config: ReviewFormConfig
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (isServerRecordId(config.conferenceId)) {
+      try {
+        const { reviewForm } = await saveServerReviewForm(
+          config.conferenceId,
+          toServerReviewFormInput(config)
+        );
+        const saved = mapServerReviewForm(reviewForm);
+        setReviewFormConfig(saved);
+        setReviewFormConfigured(true);
+        recordEvent(
+          'UPDATE_REVIEW_FORM',
+          `Updated review criteria schema (${saved.criteria.length} criteria, ${saved.model})`,
+          'review',
+          undefined,
+          saved.conferenceId
+        );
+        addToast(
+          'Review Form Saved',
+          `Reviewers will now see this saved form (${saved.model}) for this conference.`,
+          'success'
+        );
+        return { success: true };
+      } catch (error) {
+        const message = getApiErrorMessage(error, 'Could not save the review form.');
+        addToast('Review Form Save Failed', message, 'error');
+        return { success: false, error: message };
+      }
+    }
+
     setReviewFormConfig(config);
-    recordEvent('UPDATE_REVIEW_FORM', `Updated review criteria schema (${config.criteria.length} criteria, ${config.model})`, 'review');
-    addToast('Review Form Saved', `Reviewers will now see this customized form structure (${config.model}).`, 'success');
+    setReviewFormConfigured(true);
+    recordEvent(
+      'UPDATE_REVIEW_FORM',
+      `Updated review criteria schema (${config.criteria.length} criteria, ${config.model})`,
+      'review',
+      undefined,
+      config.conferenceId
+    );
+    addToast(
+      'Review Form Saved',
+      `Reviewers will now see this form (${config.model}).`,
+      'success'
+    );
+    return { success: true };
   };
 
   // Chair Decision Recording
@@ -3881,6 +4010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setSimulatedDate = (date: string) => {
     setSimulatedDateState(date);
+    setSimulatedDatePicked(true);
     addToast('System Date Adjusted', `Simulated current date set to ${date}`, 'info');
   };
 
@@ -3907,6 +4037,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setConferences(SEED_CONFERENCES);
     setPapers(SEED_PAPERS);
     setReviewFormConfig(SEED_REVIEW_FORM_CONFIG);
+    setReviewFormConfigured(false);
+    setReviewFormLoading(false);
     setBids(SEED_BIDS);
     assignmentsRef.current = SEED_ASSIGNMENTS;
     setAssignments(SEED_ASSIGNMENTS);
@@ -3921,7 +4053,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEmails(SEED_EMAILS);
     setAuditLogs(SEED_AUDIT_LOGS);
     setActivityFeed(SEED_ACTIVITY_FEED);
-    setSimulatedDateState('2026-11-09');
+    setSimulatedDateState(currentLocalDate());
+    setSimulatedDatePicked(false);
     membershipsRef.current = SEED_MEMBERSHIPS;
     conferencesRef.current = SEED_CONFERENCES;
     if (currentUser) void refreshServerWorkspace();
@@ -3947,6 +4080,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         conferences,
         papers,
         reviewFormConfig,
+        reviewFormConfigured,
+        reviewFormLoading,
         bids,
         assignments,
         assignmentConstraints,

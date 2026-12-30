@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { getApiErrorMessage } from '../../services/api';
 import {
@@ -11,15 +11,23 @@ import {
 export const InviteAcceptedPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { invitations, conferences, currentUser, addToast, activeConference } = useApp();
 
   const isServerToken = isServerInvitationToken(token);
-  const [serverInvitation, setServerInvitation] = useState<PublicInvitationDto | null>(null);
-  const [loading, setLoading] = useState(isServerToken);
+  const stateInvitation = (
+    location.state as { invitation?: PublicInvitationDto } | null
+  )?.invitation;
+  const [serverInvitation, setServerInvitation] = useState<PublicInvitationDto | null>(
+    stateInvitation ?? null
+  );
+  const [loading, setLoading] = useState(isServerToken && !stateInvitation);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isServerToken || !token) return;
+    // The one-time invitation token is consumed by acceptance, so the normal
+    // confirmation flow carries the accepted summary in navigation state.
+    if (!isServerToken || !token || stateInvitation) return;
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
@@ -40,7 +48,7 @@ export const InviteAcceptedPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isServerToken, token]);
+  }, [isServerToken, token, stateInvitation]);
 
   const prototypeInvitation = invitations.find((i) => i.token === token) || {
     id: 'inv-temp',

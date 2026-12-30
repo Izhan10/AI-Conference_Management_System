@@ -360,6 +360,13 @@ export const grantServerMembershipRole = (
 export const searchServerUsers = (query: string): Promise<{ users: ServerUserSummary[] }> =>
   apiRequest(`/users?query=${encodeURIComponent(query)}`, { method: 'GET' });
 
+export const listServerInvitations = (
+  conferenceId: string
+): Promise<{ invitations: ServerInvitationDto[] }> =>
+  apiRequest(`/conferences/${encodeURIComponent(conferenceId)}/invitations`, {
+    method: 'GET',
+  });
+
 export const inviteServerReviewer = (
   conferenceId: string,
   input: { email: string; name?: string }

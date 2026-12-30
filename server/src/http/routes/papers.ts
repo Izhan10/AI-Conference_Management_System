@@ -1,4 +1,4 @@
-import { Router, type RequestHandler } from 'express';
+import express, { Router, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import type { AppConfig } from '../../config/env.js';
@@ -184,6 +184,10 @@ export const createPublicCoAuthorInvitationRouter = (
 
 export const createPaperRouter = ({ config, paperService }: PaperRouterDependencies): Router => {
   const router = Router();
+  const paperJsonParser = express.json({
+    limit: config.paperJsonBodyLimit,
+    type: ['application/json', 'application/*+json'],
+  });
   const windowMs = 15 * 60 * 1000;
   const limitFor = (limit: number): RequestHandler =>
     rateLimit({
@@ -230,7 +234,7 @@ export const createPaperRouter = ({ config, paperService }: PaperRouterDependenc
     sendData(res, { papers: papers.map(paperDto) });
   });
 
-  router.post('/papers', requireCsrf(config), limitFor(10), validate({ body: submitSchema }), async (req, res) => {
+  router.post('/papers', requireCsrf(config), limitFor(10), paperJsonParser, validate({ body: submitSchema }), async (req, res) => {
     const paper = await paperService.createSubmission(actorOf(req), bodyOf(req));
     sendData(res, { paper: paperDto(paper) }, 201);
   });
@@ -240,12 +244,12 @@ export const createPaperRouter = ({ config, paperService }: PaperRouterDependenc
     sendData(res, { paper: paperDto(paper) });
   });
 
-  router.put('/papers/:id', requireCsrf(config), limitFor(20), validate({ params: paramsWithId, body: updateSchema }), async (req, res) => {
+  router.put('/papers/:id', requireCsrf(config), limitFor(20), paperJsonParser, validate({ params: paramsWithId, body: updateSchema }), async (req, res) => {
     const paper = await paperService.updateSubmission(actorOf(req), paramsOf<{ id: string }>(req).id, bodyOf(req));
     sendData(res, { paper: paperDto(paper) });
   });
 
-  router.post('/papers/:paperId/revise', requireCsrf(config), limitFor(20), validate({ params: paperParams, body: revisionSchema }), async (req, res) => {
+  router.post('/papers/:paperId/revise', requireCsrf(config), limitFor(20), paperJsonParser, validate({ params: paperParams, body: revisionSchema }), async (req, res) => {
     const input = bodyOf<{
       manuscript: z.infer<typeof manuscriptSchema>;
       anonymizedManuscript?: z.infer<typeof manuscriptSchema>;

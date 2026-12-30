@@ -1,7 +1,32 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
-import { ReviewRecommendation } from '../../types';
+import { ReviewCriterion, ReviewRecommendation } from '../../types';
+
+const scaleBounds = (criterion: ReviewCriterion): { min: number; max: number } => {
+  const first = criterion.minScore ?? 1;
+  const second = criterion.maxScore ?? 5;
+  return { min: Math.min(first, second), max: Math.max(first, second) };
+};
+
+const defaultValueForCriterion = (criterion: ReviewCriterion): number | string => {
+  if (criterion.type === 'scale') {
+    const { min, max } = scaleBounds(criterion);
+    return Math.floor((min + max) / 2);
+  }
+  if (criterion.type === 'choice') {
+    return (criterion.options ?? [])[0] ?? '';
+  }
+  return '';
+};
+
+const criterionTypeLabel = (criterion: ReviewCriterion): string => {
+  if (criterion.type === 'scale') {
+    const { min, max } = scaleBounds(criterion);
+    return `Scale ${min}–${max}`;
+  }
+  return criterion.type === 'choice' ? 'Multiple choice' : 'Comment field';
+};
 
 export const ReviewerReviewFormPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -11,6 +36,8 @@ export const ReviewerReviewFormPage: React.FC = () => {
     papers,
     reviews,
     reviewFormConfig,
+    reviewFormConfigured,
+    reviewFormLoading,
     activeConference,
     simulatedCurrentDate,
     saveReview,
@@ -24,14 +51,18 @@ export const ReviewerReviewFormPage: React.FC = () => {
     ? reviews.find((r) => r.paperId === paperId && r.reviewerId === currentUser?.id)
     : undefined;
 
-  const criteria = reviewFormConfig.criteria || [];
+  const criteria = reviewFormConfig.criteria ?? [];
+  const minOverallScore = reviewFormConfig.minOverallScore ?? 1;
+  const maxOverallScore = reviewFormConfig.maxOverallScore ?? 5;
 
-  const [scores, setScores] = useState<Record<string, number>>(() => {
-    const initial: Record<string, number> = {};
-    criteria.forEach((c) => {
-      const val = existing?.scores?.[c.id];
-      initial[c.id] = typeof val === 'number' ? val : 4;
-    });
+  const [scores, setScores] = useState<Record<string, number | string>>(() => {
+    const initial: Record<string, number | string> = {};
+    if (reviewFormConfigured) {
+      criteria.forEach((c) => {
+        const val = existing?.scores?.[c.id];
+        initial[c.id] = val !== undefined && val !== null ? val : defaultValueForCriterion(c);
+      });
+    }
     return initial;
   });
 
@@ -57,6 +88,41 @@ export const ReviewerReviewFormPage: React.FC = () => {
 
   const checkboxRef = useRef<HTMLDivElement>(null);
 
+  // Keep the answer map aligned with the saved form loaded for this conference.
+  useEffect(() => {
+    setScores((prev) => {
+      const validIds = new Set(criteria.map((criterion) => criterion.id));
+      const next: Record<string, number | string> = {};
+      let changed = false;
+      for (const criterion of criteria) {
+        const existingValue = existing?.scores?.[criterion.id];
+        if (prev[criterion.id] !== undefined) {
+          next[criterion.id] = prev[criterion.id];
+        } else if (existingValue !== undefined && existingValue !== null) {
+          next[criterion.id] = existingValue;
+          changed = true;
+        } else {
+          next[criterion.id] = defaultValueForCriterion(criterion);
+          changed = true;
+        }
+      }
+      for (const key of Object.keys(prev)) {
+        if (!validIds.has(key)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [criteria, existing]);
+
+  useEffect(() => {
+    setOverallScore((prev) => {
+      const saved = existing?.overallScore;
+      if (saved !== undefined && saved >= minOverallScore && saved <= maxOverallScore) {
+        return saved;
+      }
+      return Math.min(maxOverallScore, Math.max(minOverallScore, prev));
+    });
+  }, [existing, minOverallScore, maxOverallScore]);
+
   if (!paper) return null;
 
   const reviewDeadline = activeConference.cfp?.deadlines?.review || '2026-12-05';
@@ -70,6 +136,38 @@ export const ReviewerReviewFormPage: React.FC = () => {
     3: '3 - Average / Meets Baseline',
     4: '4 - Very Good / Strong Contribution',
     5: '5 - Excellent / Outstanding',
+  };
+  const overallScoreOptions = Array.from(
+    { length: maxOverallScore - minOverallScore + 1 },
+    (_, index) => minOverallScore + index
+  );
+
+  const setCriterionScore = (criterionId: string, value: number | string) => {
+    setScores((prev) => ({ ...prev, [criterionId]: value }));
+  };
+
+  const validateConfiguredCriteria = (): string | null => {
+    if (!reviewFormConfigured || criteria.length === 0) {
+      return 'The Program Chair has not published a review form for this conference yet.';
+    }
+    for (const criterion of criteria) {
+      if (!criterion.required) continue;
+      const value = scores[criterion.id];
+      if (criterion.type === 'scale') {
+        const { min, max } = scaleBounds(criterion);
+        const numeric = typeof value === 'number' ? value : Number(value);
+        if (!Number.isFinite(numeric) || numeric < min || numeric > max) {
+          return `Select a score between ${min} and ${max} for "${criterion.label}".`;
+        }
+      } else if (criterion.type === 'choice') {
+        if (typeof value !== 'string' || !value.trim()) {
+          return `Choose an option for "${criterion.label}".`;
+        }
+      } else if (typeof value !== 'string' || !value.trim()) {
+        return `Complete the required comment field "${criterion.label}".`;
+      }
+    }
+    return null;
   };
 
   const handleSaveDraft = () => {
@@ -99,6 +197,11 @@ export const ReviewerReviewFormPage: React.FC = () => {
 
   const handlePreSubmit = () => {
     setFormError(null);
+    const criterionError = validateConfiguredCriteria();
+    if (criterionError) {
+      setFormError(criterionError);
+      return;
+    }
     if (!commentsToAuthor.trim()) {
       setFormError('Constructive comments to the authors are required before submission.');
       return;
@@ -113,6 +216,12 @@ export const ReviewerReviewFormPage: React.FC = () => {
 
   const handleConfirmSubmit = () => {
     if (!currentUser) return;
+    const criterionError = validateConfiguredCriteria();
+    if (criterionError) {
+      setConfirmOpen(false);
+      setFormError(criterionError);
+      return;
+    }
     const res = saveReview({
       paperId: paper.id,
       reviewerId: currentUser.id,
@@ -211,51 +320,116 @@ export const ReviewerReviewFormPage: React.FC = () => {
       <div className="bg-white rounded-xl border border-[#E3E7EC] p-6 shadow-sm space-y-5">
         <div className="border-b border-[#E3E7EC] pb-3">
           <h2 className="font-serif text-[18px] font-bold text-[#17233D]">
-            1. Structured Scoring Criteria ({activeConference.acronym} Rubric)
+            1. Structured Review Criteria ({activeConference.acronym} Rubric)
           </h2>
           <p className="text-[12px] text-[#737685] mt-0.5">
-            Rate each criterion configured by the Program Chair (1 = Poor to 5 = Excellent).
+            Complete the saved form configured by the Program Chair for this conference.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {criteria.map((c) => {
-            const val = scores[c.id] || 4;
-            return (
-              <div key={c.id} className="p-4 rounded-xl bg-[#f8f9fb] border border-[#E3E7EC] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-bold text-[#17233D]">{c.label}</span>
-                  <span className="font-mono text-[13px] font-bold text-[#0045b7]">
-                    {val} / {c.maxScore || 5}
-                  </span>
-                </div>
-                {c.description && <p className="text-[11px] text-[#737685]">{c.description}</p>}
-                <div className="flex gap-1.5 pt-1">
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
+        {reviewFormLoading ? (
+          <p className="text-[13px] text-[#737685]">Loading the saved review form...</p>
+        ) : !reviewFormConfigured || criteria.length === 0 ? (
+          <div className="rounded-xl bg-[#f8f9fb] border border-[#E3E7EC] p-5 text-[13px] text-[#737685]">
+            No review form has been published by the Program Chair for this conference yet.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {criteria.map((c) => {
+              const val = scores[c.id] ?? defaultValueForCriterion(c);
+              const { min, max } = scaleBounds(c);
+              const scaleValues = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+              const numericValue = typeof val === 'number' ? val : Number(val);
+              return (
+                <div key={c.id} className="p-4 rounded-xl bg-[#f8f9fb] border border-[#E3E7EC] space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[13px] font-bold text-[#17233D]">
+                        {c.label}
+                        {c.required ? ' *' : ' (optional)'}
+                      </span>
+                      <p className="text-[10px] uppercase tracking-wide text-[#737685] font-semibold mt-0.5">
+                        {criterionTypeLabel(c)}
+                      </p>
+                    </div>
+                    {c.type === 'scale' && (
+                      <span className="font-mono text-[13px] font-bold text-[#0045b7] whitespace-nowrap">
+                        {Number.isFinite(numericValue) ? numericValue : '—'} / {max}
+                      </span>
+                    )}
+                  </div>
+                  {c.description && <p className="text-[11px] text-[#737685]">{c.description}</p>}
+
+                  {c.type === 'scale' &&
+                    (scaleValues.length <= 10 ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {scaleValues.map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            disabled={isLockedAfterSubmit}
+                            onClick={() => setCriterionScore(c.id, n)}
+                            className={`min-w-8 flex-1 py-1.5 rounded-md text-[12px] font-semibold transition-all cursor-pointer ${
+                              numericValue === n
+                                ? 'bg-[#2F5FD0] text-white shadow-sm'
+                                : 'bg-white border border-[#E3E7EC] text-[#434653] hover:bg-[#f0f4fc]'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <select
+                        disabled={isLockedAfterSubmit}
+                        value={Number.isFinite(numericValue) ? numericValue : min}
+                        onChange={(e) => setCriterionScore(c.id, Number(e.target.value))}
+                        className="w-full px-3 py-2 text-[13px] rounded-lg border border-[#E3E7EC] bg-white"
+                      >
+                        {scaleValues.map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    ))}
+
+                  {c.type === 'choice' && (
+                    <select
                       disabled={isLockedAfterSubmit}
-                      onClick={() => setScores((prev) => ({ ...prev, [c.id]: n }))}
-                      className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold transition-all cursor-pointer ${
-                        val === n
-                          ? 'bg-[#2F5FD0] text-white shadow-sm'
-                          : 'bg-white border border-[#E3E7EC] text-[#434653] hover:bg-[#f0f4fc]'
-                      }`}
+                      value={typeof val === 'string' ? val : ''}
+                      onChange={(e) => setCriterionScore(c.id, e.target.value)}
+                      className="w-full px-3 py-2 text-[13px] rounded-lg border border-[#E3E7EC] bg-white"
                     >
-                      {n}
-                    </button>
-                  ))}
+                      <option value="">Select a response...</option>
+                      {(c.options ?? []).map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {c.type === 'text' && (
+                    <textarea
+                      rows={3}
+                      disabled={isLockedAfterSubmit}
+                      value={typeof val === 'string' ? val : ''}
+                      onChange={(e) => setCriterionScore(c.id, e.target.value)}
+                      placeholder="Write your response..."
+                      className="w-full p-3 text-[13px] rounded-lg border border-[#E3E7EC] bg-white"
+                    />
+                  )}
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E3E7EC]">
           <div>
             <label className="block text-[12px] font-semibold text-[#17233D] mb-1.5">
-              Overall Evaluation Score (1&ndash;5)
+              Overall Evaluation Score ({minOverallScore}&ndash;{maxOverallScore})
             </label>
             <select
               disabled={isLockedAfterSubmit}
@@ -263,9 +437,9 @@ export const ReviewerReviewFormPage: React.FC = () => {
               onChange={(e) => setOverallScore(Number(e.target.value))}
               className="w-full px-3 py-2 text-[13px] rounded-lg border border-[#E3E7EC] bg-white"
             >
-              {[1, 2, 3, 4, 5].map((n) => (
+              {overallScoreOptions.map((n) => (
                 <option key={n} value={n}>
-                  {scoreLabels[n]}
+                  {scoreLabels[n] || String(n)}
                 </option>
               ))}
             </select>
@@ -437,14 +611,24 @@ export const ReviewerReviewFormPage: React.FC = () => {
         <div className="fixed inset-0 bg-[#17233D]/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-[#E3E7EC] shadow-2xl space-y-3">
             <h3 className="font-serif text-[20px] font-bold text-[#17233D]">
-              Scoring Scale Anchor Reference
+              Configured Review Form
             </h3>
-            <div className="space-y-2 text-[13px] text-[#434653]">
-              <p><strong>5 - Excellent:</strong> Breakthrough clarity, complete proofs, reproducible artifacts.</p>
-              <p><strong>4 - Very Good:</strong> Solid novelty and strong empirical support; minor edits only.</p>
-              <p><strong>3 - Borderline / Average:</strong> Incremental contribution or needs additional ablations.</p>
-              <p><strong>2 - Weak:</strong> Significant gaps in evaluation or unclear technical claims.</p>
-              <p><strong>1 - Reject:</strong> Fundamental methodological flaw or out of scope.</p>
+            <div className="space-y-3 text-[13px] text-[#434653] max-h-[60vh] overflow-y-auto">
+              {criteria.length === 0 ? (
+                <p>No review criteria have been saved for this conference yet.</p>
+              ) : (
+                criteria.map((criterion) => (
+                  <div key={criterion.id}>
+                    <p className="font-semibold text-[#17233D]">
+                      {criterion.label} &middot; {criterionTypeLabel(criterion)}
+                    </p>
+                    {criterion.description && <p>{criterion.description}</p>}
+                    {criterion.type === 'choice' && (
+                      <p>Choices: {(criterion.options ?? []).join(', ')}</p>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
             <div className="flex justify-end pt-2">
               <button
@@ -468,7 +652,7 @@ export const ReviewerReviewFormPage: React.FC = () => {
             </h3>
             <p className="text-[13px] text-[#434653] leading-relaxed">
               Submit evaluation for <strong>{paper.id}</strong> with score{' '}
-              <strong>{overallScore}/5 ({recommendation})</strong>? Once the review deadline passes, submitted evaluations cannot be edited.
+              <strong>{overallScore}/{maxOverallScore} ({recommendation})</strong>? Once the review deadline passes, submitted evaluations cannot be edited.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button

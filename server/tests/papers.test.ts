@@ -289,6 +289,61 @@ describe('Phase 5 papers', () => {
     expect(cameraReady.body.data.paper.status).toBe('CAMERA_READY');
   });
 
+  it('rejects a complete valid paper update after the submission deadline', async () => {
+    const chair = await createVerifiedUser('Chair Update Deadline', 'chair-update-deadline@phase5.test');
+    const author = await createVerifiedUser('Author Update Deadline', 'author-update-deadline@phase5.test');
+    const conference = await createConference(chair.id);
+    const submitted = await author.agent.csrfPost('/api/v1/papers', {
+      conferenceId: conference.id,
+      trackId: conference.tracks[0]!.id,
+      title: 'Original Deadline Manuscript',
+      abstract: 'A sufficiently detailed original abstract for update deadline testing.',
+      keywords: ['deadline'],
+      paperType: 'Full Paper',
+      authors: [{
+        name: 'Author Update Deadline',
+        email: 'author-update-deadline@phase5.test',
+        affiliation: 'Test University',
+        country: 'Pakistan',
+        isCorresponding: true,
+      }],
+      manuscript: makePdf('deadline-original'),
+    });
+    expect(submitted.status).toBe(201);
+    const paperId = submitted.body.data.paper.id as string;
+
+    await database.prisma.callForPapers.update({
+      where: { conferenceId: conference.id },
+      data: { submissionDeadline: new Date('2020-01-01T23:59:59.999Z') },
+    });
+    const rejected = await author.agent.csrfPut(`/api/v1/papers/${paperId}`, {
+      title: 'Complete Valid Update After Deadline',
+      abstract: 'A sufficiently detailed updated abstract for complete valid update deadline testing.',
+      keywords: ['deadline', 'updated'],
+      trackId: conference.tracks[0]!.id,
+      paperType: 'Short Paper',
+      authors: [{
+        name: 'Author Update Deadline',
+        email: 'author-update-deadline@phase5.test',
+        affiliation: 'Test University',
+        country: 'Pakistan',
+        isCorresponding: true,
+      }],
+      manuscript: makePdf('deadline-updated'),
+      anonymization: {
+        authorBlockFound: true,
+        redactedItems: ['Author names (1)'],
+      },
+      note: 'This complete update attempt must be rejected by the deadline.',
+    });
+
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error.code).toBe('SUBMISSION_DEADLINE_PASSED');
+    const stored = await database.prisma.paper.findUniqueOrThrow({ where: { id: paperId } });
+    expect(stored.title).toBe('Original Deadline Manuscript');
+    expect(stored.currentVersion).toBe(1);
+  });
+
   it('links registered co-authors using account details, membership, and notifications on submit', async () => {
     const chair = await createVerifiedUser('Chair Coauthor', 'chair-coauthor@phase5.test');
     const author = await createVerifiedUser('Author Coauthor', 'author-coauthor@phase5.test');

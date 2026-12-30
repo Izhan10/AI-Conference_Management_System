@@ -46,7 +46,7 @@ export default defineConfig({
     },
     {
       name: 'requirements',
-      testMatch: /I[1-7]-.*\.spec\.ts/,
+      testMatch: /I[1-8]-.*\.spec\.ts/,
       dependencies: ['setup'],
     },
   ],
